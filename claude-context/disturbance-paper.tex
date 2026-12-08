@@ -1,0 +1,445 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{xcolor}
+\usepackage[english]{babel}
+\usepackage[]{amsthm} %lets us use \begin{proof}
+\usepackage[]{amssymb} %gives us the character \varnothing
+\usepackage[]{amsmath}
+\usepackage[]{graphicx}
+\usepackage{enumitem} % This package allows customization of lists
+\usepackage{mathrsfs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\usepackage{mathtools}
+\usepackage{booktabs}
+\usepackage[margin=1in]{geometry}
+\usepackage{cleveref}
+
+\graphicspath{{figures/}}
+
+\newcommand{\R}[0]{\mathbb{R}}
+\newcommand{\Q}[0]{\mathbb{Q}}
+\newcommand{\N}[0]{\mathbb{N}}
+\newcommand{\C}[0]{\mathbb{C}}
+\newcommand{\Z}[0]{\mathbb{Z}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\newcommand{\norm}[1]{||{#1}||}
+
+% Probability notation
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\mathrm{Var}}
+
+% Distributions
+\newcommand{\Gam}{\mathrm{Gamma}}
+\newcommand{\Norm}{\mathcal N}
+
+%Linear algebra
+\newcommand{\tr}[0]{\operatorname{tr}}
+
+\newcommand{\assume}[1]{\textcolor{red}{\underline{#1}}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\newtheorem{assumption}{Assumption}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false,
+  language=R,
+}
+
+\title{Disturbance}
+
+\author{Jacob Epstein}
+\date\today
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+%==============================================================================
+\section{Methods}
+%==============================================================================
+
+\subsection{VSEM (Very Simple Ecosystem Model)}
+
+The Very Simple Ecosystem Model (VSEM) is a daily carbon model with three pools: leaf ($C_l$), wood ($C_w$) and soil ($C_s$). Photosynthetically active radiation drives gross primary production through a light-use efficiency; net primary production is allocated between leaf and wood, both of which turn over into the soil pool, which respires. We write $\psi_t : \R^3 \to \R^3$ for the deterministic map that runs VSEM for the 365 days of year $t$ under that year's drivers, so that one step of every filter below is one year. VSEM parameters are calibrated beforehand and held fixed during assimilation except where noted.
+
+\subsection{Ensemble Kalman Filter}
+
+The Ensemble Kalman Filter (EnKF) (Evensen 2009b, 2009a) is a popular data assimilation algorithm that we use to demonstrate the challenges conventional data assimilation approaches have with capturing discrete disturbances and as our jumping off point for developing more flexible methods. Like most data assimilation algorithms the EnKF involves two cyclic steps: a Forecast step where a model is used to probabilistically predict the system state (and any other outputs) forward in time, and an Analysis step where new observations are used to update system state variables (e.g. carbon pools) and sometimes model parameters (Figure 1.1). These updated variables are then used as the initial conditions for the next Forecast round.
+
+Within the EnKF, the probabilistic Forecast step is performed using an ensemble of model runs that vary in at least initial conditions, but potentially also model parameters, drivers, and process error. The ensemble forecast approach is easy to apply to any model, is particularly good at capturing nonlinear predictions, and unlike many other approaches does not require solving for the adjoint of the model. In EnKF the multivariate forecast, $f$, at any point in time, $t$, is then summarized in terms of a vector of means across ensemble members, $\mu_{f,t}$, and the sample covariance, $P_{f,t}$. In our example we are interested in the three state variables in the VSEM, $C_l$, $C_w$, $C_s$, at a single site and assume an ensemble size of 200. Therefore $\mu_{f,t}$ is a vector of length 3 and $P_{f,t}$ is a $3 \times 3$ covariance matrix. If we were making a spatial forecast at $n_s$ locations, $\mu_{f,t}$ would be a vector of length $3n_s$ and $P_{f,t}$ would be a $3n_s \times 3n_s$ covariance matrix that would capture the full set of correlations across both variables and space. An important difference between data assimilation and spatial statistics is that in data assimilation the spatial covariance matrix comes from (1) the mechanistic understanding embedded in our process model and (2) the spatial covariance in the forecast inputs (initial conditions, parameters, drivers, process error), rather than an empirical semivariogram.
+
+The Analysis step in the EnKF is the same as the standard Kalman Filter. Because the forecast step from $t-1$ to $t$ occurs prior to the observed data at time $t$, $Y_t$, the forecast of our three state variables is used as an informative \textit{prior} distribution and is assumed to follow a multivariate Normal (MVN) distribution with mean $\mu_{f,t}$ and covariance $P_{f,t}$. The EnKF also acknowledges that the observed data at time $t$, $Y_t$, is measured imperfectly. Observation error is assumed to follow a MVN distribution with an observation error covariance matrix $R$. Furthermore, it is assumed that $R$ is known, which is not unreasonable as many derived data products and sensors report uncertainties, and uncertainties from field data can often be inferred from sampling theory or Monte Carlo resampling. In many cases new data do not exist for every state variable (e.g.\ we may observe leaves and wood but not soil C) and so an observation operator matrix, $H$ is also introduced, which in most cases is just a $n \times m$ indicator matrix matching the observed $Y$'s ($n=2$ in this example) with the vector of state variables ($m=3$ in this example). Indeed, one of the powerful features of data assimilation is its ability to update unobserved state variables based on the covariances between observed and unobserved variables. Putting this all together, Bayes' Theorem can then be used to update our MVN forecast prior, given a MVN Likelihood of $Y_t$ with covariance $R$, giving an analytically-tractable conjugate MVN posterior with mean $\mu_{a,t}$ and covariance $P_{a,t}$:
+\begin{align*}
+    P_{a,t}^{-1} &= H_t^T R_t^{-1} H_t + P_{f,t}^{-1} \\
+    \mu_{a,t} &= P_{a,t}\left(H_t^T R^{-1} Y_t + P_{f,t}^{-1}\mu_{f,t}\right)
+\end{align*}
+The subscript $a$ is used to refer to the Analysis posterior and distinguish this from the prior forecast $f$ mean and covariance for the same timestep. While the matrix notation can make these equations look complicated, the underlying meaning is accessible. First, the precision of the analysis (i.e.\ 1/variance) is the sum of the observation precision and the forecast precision, meaning that the analysis is always more precise than the data or forecast alone. Second, the mean of the analysis is a weighted average between the data, $Y_t$ and the forecast $\mu_{f,t}$, each weighted by their precision. This averaging can also be viewed as a `nudge', pushing the forecast toward the new data, with the magnitude of that nudge determined by the uncertainties in both the forecast and data (i.e.\ more precise data = larger nudge).
+
+While this fusion of forecast and new data is an incredibly powerful concept, as alluded to in the \textit{Introduction} there are times that the Kalman Normal-Normal ``nudge'' produces results that do not make sense. Consider as a simple example a simulated data experiment where LAI growth follows a simple stochastic logistic model with growth rate $r=0.1$, equilibrium $K=6$, process error standard deviation 0.25, and observation error standard deviation 0.75. Under normal conditions, EnKF would have no trouble nudging an LAI forecast back on track every time a new observation is made, but what if a discrete disturbance event occurs knocking LAI from steady-state down to $1.0 \pm 0.5$? In this case the compromise between the forecast ($LAI = 6$) and observations ($LAI = 1$) produces a compromise ($LAI \approx 5$) that is a poor representation of the state of the system (\Cref{fig:sp}). Furthermore, as the true LAI slowly recovers upward, the EnKF keeps gradually nudging LAI downward until the two converge. Not only is the assimilated state wrong, but so is our estimate of the process -- a discrete disturbance and rapid recovery is behaving like gradual degradation, which will lead to incorrect inferences about related processes (litter, soil C, NPP, NEE, ET, albedo, etc.). It is also worth noting that including a disturbance probability in the process model does not, by itself, solve this problem. Assuming the disturbance probability is low (e.g.\ a background rate of $<1\%$), at every point in time the forecast would include a small number of disturbed ensemble members, but the overwhelming majority would be undisturbed. Therefore $\mu_{f,t}$ will be relatively unchanged and $P_{f,t}$ would see a small increase in variance. The fundamental problem is that even though the true forecast is now bimodal (a large peak at the undisturbed state and a much smaller peak at the disturbed state), the EnKF is still representing this as a unimodal Normal centered around the undisturbed state. Indeed, if the disturbance probability were increased substantially (e.g.\ 50\%), the EnKF would treat this as a unimodal forecast halfway between the disturbed and undisturbed states, a place where no ensemble members are present (Figure 2.2, top).
+
+%------------------------------------------------------------------------------
+\subsection{Multinomial Ensemble Kalman Filter}
+%------------------------------------------------------------------------------
+
+To account for the fact that our forecast is multimodal when modeling disturbance, we modify the EnKF to carry a Gaussian mixture forecast and analysis, with one branch per disturbance history, and to learn the process error jointly with the state and the disturbance. The resulting filter, the Multinomial EnKF, lets the analysis concentrate on the branch of the forecast that best matches the data, so a disturbance is represented as a discrete jump rather than as a compromise between modes.
+
+\paragraph{Model.}
+Let $x_t \in \R^d$ be the model state in year $t$ ($d = 3$ at a single site), $y_t \in \R^o$ the observation, $H \in \R^{o \times d}$ a matrix mapping states $x_t$ to observations, $z_t \in \{0,1\}$ an indicator of disturbance, $p_t \in [0,1]$ its prior probability, and $\tau$ the process precision. Let $D$ be the number of disturbance types, with type $k$ chosen with probability $\pi_k$ given a disturbance, and write the mixing weights
+\[
+    \beta_{0,t} = 1 - p_t, \qquad \beta_{k,t} = p_t \pi_k \quad (1 \le k \le D).
+\]
+For $0 \le k \le D$ let $m_{k,t}(x_{t-1})$ and $C_{k,t}(x_{t-1})$ be the mean and covariance of the state at time $t$ obtained by applying VSEM and then (for $k \ge 1$) a type-$k$ disturbance model to $x_{t-1}$; $k = 0$ is the undisturbed case. Process error enters through $Q(\tau)$, the process error covariance, which in branch $k$ becomes $Q_k(\tau) = D_k Q(\tau) D_k$, where $D_0 = I$ and $D_k$ is the diagonal matrix of the mean fractions of each pool retained by a type-$k$ disturbance (the process error accrues during the year, before the disturbance, and is scaled down with the pools it acts on), and $R_t \in \R^{o \times o}$ the observation error covariance. The hierarchical model is
+\begin{align}
+    z_t \mid p_t &\sim \text{Ber}(p_t), \nonumber\\
+    x_t \mid z_t = 0, x_{t-1}, \tau &\sim \Norm\big(m_{0,t}(x_{t-1}),\; C_{0,t}(x_{t-1}) + Q_0(\tau)\big), \nonumber\\
+    x_t \mid z_t = 1, x_{t-1}, \tau &\sim \textstyle\sum_{k=1}^D \pi_k\, \Norm\big(m_{k,t}(x_{t-1}),\; C_{k,t}(x_{t-1}) + Q_k(\tau)\big), \label{eq:model}\\
+    x_0 &\sim \Norm(m_0, C_0), \qquad
+    y_t \mid x_t \sim \Norm(H x_t, R_t), \qquad
+    \tau \sim \Gam(a, b). \nonumber
+\end{align}
+When $\tau$ is a vector of per-pool precisions, as in our synthetic experiments, $Q(\tau) = \operatorname{diag}(\tau^{-1})$ and the Gamma prior is placed independently on each component; for the Oregon runs only the wood precision is learned, $Q(\tau) = \operatorname{diag}(q_l, q_s, \tau^{-1})$ with $q_l, q_s$ fixed.
+
+\paragraph{The disturbance posterior.}
+Let $w_t = (x_t, z_t)$ and $\mathcal D_t = (p_{1:t}, y_{1:t})$. We target the joint filtering posterior of state, disturbance and process precision, which we factor as
+\begin{equation}
+    p(w_t, \tau \mid \mathcal D_t) = p(w_t \mid \tau, \mathcal D_t)\; p(\tau \mid \mathcal D_t). \label{eq:factor}
+\end{equation}
+When the transition is linear Gaussian, $m_{k,t}(x) = A_{k,t}x + b_{k,t}$ and $C_{k,t}(x) = L_{k,t}$, both factors are available in closed form.
+
+\begin{theorem}[Exact disturbance posterior]\label{thm:posterior}
+Under the linear Gaussian assumption, set $M_0 = 1$, $M_t = (D+1)^t$, $\alpha_0^{(1)} = 1$, $\mu_0^{(1)} = m_0$, $\Sigma_0^{(1)} = C_0$. For $t \ge 1$, $1 \le j \le M_{t-1}$ and $0 \le k \le D$ define the forecast moments, the component predictive likelihoods and the Kalman analysis moments
+\begin{align}
+    \check\mu_t^{(j,k)}(\tau) &= A_{k,t}\,\mu_{t-1}^{(j)}(\tau) + b_{k,t}, \qquad
+    \check\Sigma_t^{(j,k)}(\tau) = L_{k,t} + A_{k,t}\,\Sigma_{t-1}^{(j)}(\tau)\,A_{k,t}^\top + Q_k(\tau), \label{eq:fc}\\
+    \ell_t^{(j,k)}(\tau) &= \Norm\!\big(y_t;\; H\check\mu_t^{(j,k)}(\tau),\; R_t + H\check\Sigma_t^{(j,k)}(\tau)H^\top\big), \label{eq:ell}\\
+    \Sigma_t^{(j,k)}(\tau) &= \Big(\check\Sigma_t^{(j,k)}(\tau)^{-1} + H^\top R_t^{-1} H\Big)^{-1}, \qquad
+    \mu_t^{(j,k)}(\tau) = \Sigma_t^{(j,k)}(\tau)\Big(H^\top R_t^{-1} y_t + \check\Sigma_t^{(j,k)}(\tau)^{-1}\check\mu_t^{(j,k)}(\tau)\Big), \label{eq:an}
+\end{align}
+the evidence and the analysis weights
+\begin{equation}
+    Z_t(\tau) = \sum_{j=1}^{M_{t-1}}\sum_{k=0}^{D} \alpha_{t-1}^{(j)}(\tau)\,\beta_{k,t}\,\ell_t^{(j,k)}(\tau), \qquad
+    \alpha_t^{(j,k)}(\tau) = \frac{\alpha_{t-1}^{(j)}(\tau)\,\beta_{k,t}\,\ell_t^{(j,k)}(\tau)}{Z_t(\tau)}, \label{eq:Z}
+\end{equation}
+and relabel the pairs $(j,k)$ by a single index $j \in \{1,\dots,M_t\}$ to obtain the quantities entering \eqref{eq:fc}--\eqref{eq:Z} at time $t+1$. Then
+\begin{align}
+    p(w_t \mid \tau, \mathcal D_t) &= \sum_{j=1}^{M_{t-1}}\sum_{k=0}^{D} \alpha_t^{(j,k)}(\tau)\;
+      \mathbf 1\{z_t = \mathbf 1\{k \ge 1\}\}\;
+      \Norm\!\big(x_t;\, \mu_t^{(j,k)}(\tau),\, \Sigma_t^{(j,k)}(\tau)\big), \label{eq:post-w}\\
+    p(\tau \mid \mathcal D_t) &\propto \tau^{a-1} e^{-b\tau} \prod_{s=1}^{t} Z_s(\tau), \qquad
+    Z_s(\tau) = p(y_s \mid \tau, p_s, \mathcal D_{s-1}). \label{eq:post-tau}
+\end{align}
+\end{theorem}
+The proof is by induction on $t$, using the Gaussian convolution and conditioning identities at each step. Three features of \Cref{thm:posterior} carry over to the approximate filter. First, conditional on $\tau$, the posterior is a Gaussian mixture in which every component carries a disturbance label, so the posterior probability of disturbance is simply the total weight of the disturbed components,
+\begin{equation}
+    P(z_t = 1 \mid \tau, \mathcal D_t) = \sum_{j}\sum_{k \ge 1} \alpha_t^{(j,k)}(\tau). \label{eq:pdist}
+\end{equation}
+Second, each component is updated by an ordinary Kalman analysis; disturbance enters only through the reweighting \eqref{eq:Z}, in which a branch that predicted $y_t$ poorly keeps its update but loses its weight. The exact mixture has $(D+1)^t$ components, and in VSEM neither $m_{k,t}$ nor $C_{k,t}$ is linear, so two approximations are needed: an ensemble estimate of each forecast component, and a projection that bounds the number of components.
+
+\paragraph{Ensemble forecast.}
+We write the transition as a simulator $\phi_{k,t}(x, \xi)$ that applies VSEM and the type-$k$ disturbance model with random inputs $\xi \sim P_\xi$ (e.g.\ the retained fractions of each pool) and carries no process error. Given a Gaussian component $\Norm(\mu_{t-1}^{(j)}, \Sigma_{t-1}^{(j)})$ of the previous posterior, the exact forecast component has mean $\E[m_{k,t}(X)]$ and covariance $\E[C_{k,t}(X)] + \Var(m_{k,t}(X)) + Q_k(\tau)$, $X \sim \Norm(\mu_{t-1}^{(j)}, \Sigma_{t-1}^{(j)})$. \Cref{alg:ensemble-forecast} estimates these moments by self-normalized importance sampling from a proposal $\Lambda$, adding $Q_k(\tau)$ to the covariance estimate rather than to the ensemble. Because the simulator does not depend on $\tau$ or $j$, a single batch of simulator runs serves every component and every value of $\tau$, which enter only through the importance weights (line~\ref{line:is-weight} of \Cref{alg:ensemble-forecast}) and the additive $Q_k(\tau)$; this reduces the simulator cost per year from $2G(D+1)N$ runs, where $G$ is the size of the grid of $\tau$ values used to approximate the posterior $p(\tau \mid \mathcal{D}_t)$, to $(D+1)N$ runs. The forecast component is then replaced by the Gaussian with the estimated moments, which is the Gaussian closest to the true forecast component in Kullback--Leibler divergence.
+
+\begin{algorithm}[t]
+\caption{Ensemble forecast step (EnsembleApprox)}
+\label{alg:ensemble-forecast}
+\begin{algorithmic}[1]
+\Require ensemble size $N \ge 2$; component $(j,k)$; precision $\tau$; proposal $\Lambda$ with density $\lambda > 0$ wherever $\Norm\big(\cdot\,; \mu_{t-1}^{(j)}(\tau), \Sigma_{t-1}^{(j)}(\tau)\big) > 0$
+\For{$n = 1, \dots, N$}
+  \State draw $x^{(n)} \sim \Lambda$ and $\xi^{(n)} \sim P_\xi$, independently
+  \State $x_t^{(k,n)} = \phi_{k,t}\big(x^{(n)}, \xi^{(n)}\big)$
+  \State $w^{(n)} = \Norm\big(x^{(n)};\, \mu_{t-1}^{(j)}(\tau),\, \Sigma_{t-1}^{(j)}(\tau)\big) \big/ \lambda\big(x^{(n)}\big)$ \label{line:is-weight}
+\EndFor
+\State $W^{(n)} = w^{(n)} \big/ \sum_{m} w^{(m)}$, \quad $c_N = 1 - \sum_{n} \big(W^{(n)}\big)^2$
+\State \Return
+  $\hat{\mu}_t^{(j,k)}(\tau) = \sum_{n} W^{(n)} x_t^{(k,n)}$ and
+  $\hat{\Sigma}_t^{(j,k)}(\tau) = c_N^{-1} \sum_{n} W^{(n)}
+       \big(x_t^{(k,n)} - \hat{\mu}_t^{(j,k)}\big)\big(x_t^{(k,n)} - \hat{\mu}_t^{(j,k)}\big)^{\top} + Q_k(\tau)$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Projection.}
+To keep the mixture from growing, after each analysis the components for each value of $\tau$ are split into an undisturbed group ($k = 0$) and a disturbed group ($k \ge 1$), and each group is replaced by the single Gaussian with the group's total weight, mean and covariance (\Cref{alg:projection}). Moment matching within a group is again the KL-optimal Gaussian approximation. The posterior conditional on $\tau$ is therefore a two-component mixture at every step,
+\[
+    p(w_{t} \mid \tau, \mathcal D_{t}) \approx \sum_{j=1}^{2} \gamma_{t}^{(j)}(\tau)\, \mathbf 1\{z_{t} = j-1\}\, \Norm\big(x_{t};\, \tilde\mu_{t}^{(j)}(\tau),\, \tilde\Sigma_{t}^{(j)}(\tau)\big),
+\]
+and the forecast at $t+1$ has $2(D+1)$ components per value of $\tau$. With more than one disturbance type or site (\Cref{sec:syn}) the groups are instead the distinct disturbance histories that change the forecast (for example, disturbances which change plant functional type).
+
+\paragraph{Process precision.}
+We carry $p(\tau \mid \mathcal D_t)$ on a fixed grid $\tau_1, \dots, \tau_G$, storing the log posterior
+$q_t(\tau_g) = \log \pi_0(\tau_g) + \sum_{s \le t} \log \hat Z_s(\tau_g)$, where $\pi_0(\tau_g)$ is the prior mass of the grid cell around $\tau_g$ and $\hat Z_s$ is the evidence \eqref{eq:Z} computed from the ensemble moments. The full filtering step is \Cref{alg:multinomial}. In practice the proposal $\Lambda$ is the whole previous mixture, $\lambda(x) = \sum_g \pi_{t-1}(\tau_g) \sum_j \gamma_{t-1}^{(j)}(\tau_g)\, \Norm\big(x; \tilde\mu_{t-1}^{(j)}(\tau_g), \tilde\Sigma_{t-1}^{(j)}(\tau_g)\big)$ with $\pi_{t-1}(\tau_g) \propto \exp q_{t-1}(\tau_g)$, so one set of $N$ draws covers every component. We initialize $q_0(\tau_g) = \log \pi_0(\tau_g)$, $\gamma_0^{(j)} = \tfrac12$, $\tilde\mu_0^{(j)} = m_0$ and $\tilde\Sigma_0^{(j)} = C_0$.
+
+\paragraph{Bias correction.}
+To absorb systematic error in VSEM, the observed entry of every undisturbed forecast mean is shifted by an additive bias $b_t$, learned online from the residuals of the undisturbed branch. With $\tilde\omega_{gjk} \propto \pi_{t-1}(\tau_g)\,\gamma_{t-1}^{(j)}(\tau_g)\,\beta_{k,t}\,\ell_t^{(j,k)}(\tau_g)$ normalized to sum to one,
+\[
+    r_t = \frac{\sum_{g,j}\tilde\omega_{gj0}\big(y_t - H\hat{\mu}_{t}^{(j,0)}(\tau_g)\big)}{\sum_{g,j}\tilde\omega_{gj0}},\qquad
+    P_t = \sum_{g,j}\tilde\omega_{gj0},
+\]
+\[
+    S_t = \rho S_{t-1} + P_t r_t, \qquad N_t = \rho N_{t-1} + P_t, \qquad b_{t+1} = S_t / N_t,
+\]
+with $S_0 = N_0 = 0$ and discount $\rho = 0.9$. Residuals are weighted by the posterior probability $P_t$ that the year was undisturbed, so disturbance years do not contaminate the bias.
+
+\paragraph{Posterior summaries.}
+All reported summaries average over the grid and the components with weights $\pi_t(\tau_g)\,\alpha_t^{(j,k)}(\tau_g)$: the posterior probability of disturbance is $\sum_g \pi_t(\tau_g)\, P(z_t = 1 \mid \tau_g, \mathcal D_t)$ by \eqref{eq:pdist}; credible intervals for each pool are quantiles of the resulting Gaussian-mixture marginal, found by root-finding on its CDF (they may be skewed or bimodal); and the process error is reported as $\sqrt{\E[1/\tau \mid \mathcal D_t]}$ together with quantiles of $\tau^{-1/2}$. The one-step-ahead predictive distribution of $y_t$ is the same mixture before the update, and its probability integral transform (PIT) is used to check calibration. Alternatively, \Cref{alg:sampling} draws a single $\tau$ from $p(\tau \mid \mathcal D_t)$ and returns the corresponding mixture.
+
+\begin{algorithm}[p]
+\caption{Multinomial EnKF: one assimilation step}
+\label{alg:multinomial}
+\begin{algorithmic}[1]
+\Require ensemble size $N$; grid $\tau_{1:G}$ with stored $q_{t-1}(\tau_{1:G})$; previous posterior parameters $\gamma_{t-1}^{(j)}(\tau_g), \tilde{\mu}_{t-1}^{(j)}(\tau_g), \tilde{\Sigma}_{t-1}^{(j)}(\tau_g)$ ($j = 1,2$; $1 \le g \le G$); $p_t$; $\pi_{1:D}$; bias $b_t$; proposal $\Lambda$
+\State sample $x^{(1)}, \ldots, x^{(N)} \sim \Lambda$ iid
+\For{$k = 0,\ldots,D$}
+    \State draw $\xi^{(n)} \sim P_\xi$ and set $x_t^{(k,n)} = \phi_{k,t}(x^{(n)}, \xi^{(n)})$, $1 \le n \le N$ \Comment{shared by all $g$, $j$}
+\EndFor
+\For{$g = 1, \ldots, G$, \ $j = 1,2$, \ $k = 0, \ldots, D$}
+    \State $\hat{\mu}_t^{(j,k)}(\tau_g), \hat{\Sigma}_t^{(j,k)}(\tau_g) = \text{EnsembleApprox}\big(\tau_g, \tilde{\mu}_{t-1}^{(j)}(\tau_g), \tilde{\Sigma}_{t-1}^{(j)}(\tau_g), x^{(1:N)}, x_t^{(k,1:N)}\big)$ \Comment{\Cref{alg:ensemble-forecast}}
+    \State \textbf{if} $k = 0$ \textbf{then} add $b_t$ to the observed entry of $\hat{\mu}_t^{(j,0)}(\tau_g)$
+    \State $\ell_t^{(j,k)}(\tau_g) = \Norm\big(y_t;\, H\hat{\mu}_t^{(j,k)}(\tau_g),\, R_t + H\hat{\Sigma}_t^{(j,k)}(\tau_g)H^\top\big)$
+    \State $\Sigma_t^{(j,k)}(\tau_g) = \big(\hat{\Sigma}_t^{(j,k)}(\tau_g)^{-1} + H^\top R_t^{-1} H\big)^{-1}$
+    \State $\mu_t^{(j,k)}(\tau_g) = \Sigma_t^{(j,k)}(\tau_g)\big(H^\top R_t^{-1}y_t + \hat{\Sigma}_t^{(j,k)}(\tau_g)^{-1}\hat{\mu}_t^{(j,k)}(\tau_g)\big)$
+\EndFor
+\State $\beta_{0,t} = 1 - p_t$; \ $\beta_{k,t} = p_t\pi_k$ for $1 \le k \le D$
+\For{$g = 1, \ldots, G$}
+    \State $\log \hat{Z}_t(\tau_g) = \log \sum_{j=1}^2 \sum_{k=0}^D \gamma_{t-1}^{(j)}(\tau_g)\,\beta_{k,t}\, \ell_{t}^{(j,k)}(\tau_g)$
+    \State $q_t(\tau_g) = q_{t-1}(\tau_g) + \log \hat{Z}_t(\tau_g)$
+    \State $\alpha_t^{(j,k)}(\tau_g) = \gamma_{t-1}^{(j)}(\tau_g)\,\beta_{k,t}\,\ell_t^{(j,k)}(\tau_g) / \hat{Z}_t(\tau_g)$ for all $j, k$
+    \State $\gamma_{t}^{(1:2)}(\tau_g), \tilde{\mu}_{t}^{(1:2)}(\tau_g), \tilde{\Sigma}_{t}^{(1:2)}(\tau_g) = \text{Project}\big(\alpha_t^{(\cdot,\cdot)}(\tau_g), \mu_t^{(\cdot,\cdot)}(\tau_g), \Sigma_t^{(\cdot,\cdot)}(\tau_g)\big)$ \Comment{\Cref{alg:projection}}
+\EndFor
+\State update $b_{t+1}$ (bias correction)
+\State \Return $q_t(\tau_{1:G})$; $\alpha_t, \mu_t, \Sigma_t$ for all $(g,j,k)$; projected parameters for step $t+1$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[p]
+\caption{Sampling procedure}
+\label{alg:sampling}
+\begin{algorithmic}[1]
+\Require $\tau_{1:G}, q_t(\tau_{1:G})$
+\State $m = \max_{h} q_t(\tau_h)$
+\For{$g = 1, \ldots, G$}
+    \State $\pi_t(\tau_g) = \exp(q_t(\tau_g) - m) / \sum_{h} \exp(q_t(\tau_h) - m)$
+\EndFor
+\State \Return $\tau_{g^*} \sim \sum_{g=1}^{G} \pi_t(\tau_g)\, \delta_{\tau_g}$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[p]
+\caption{Projection procedure (Project)}
+\label{alg:projection}
+\begin{algorithmic}[1]
+\Require $\alpha_t^{(1:2,0:D)}, \mu_t^{(1:2,0:D)}, \Sigma_t^{(1:2,0:D)}$
+\State $\mathcal G_1 = \{(j,0): j = 1,2\}$ (undisturbed), \ $\mathcal G_2 = \{(j,k): j = 1,2,\ k \ge 1\}$ (disturbed)
+\For{$i = 1, 2$}
+    \State $\gamma_t^{(i)} = \sum_{c \in \mathcal G_i} \alpha_t^{c}$, \quad $\tilde\alpha^{c} = \alpha_t^{c} / \gamma_t^{(i)}$ for $c \in \mathcal G_i$
+    \State $\tilde{\mu}_t^{(i)} = \sum_{c \in \mathcal G_i} \tilde{\alpha}^{c} \mu_t^{c}$
+    \State $\tilde{\Sigma}_t^{(i)} = \sum_{c \in \mathcal G_i} \tilde{\alpha}^{c}\big(\Sigma_t^{c} + \mu_t^{c}(\mu_t^{c})^\top\big) - \tilde{\mu}_t^{(i)}(\tilde{\mu}_t^{(i)})^\top$
+\EndFor
+\State \Return $\gamma_t^{(1:2)}, \tilde{\mu}_t^{(1:2)}, \tilde{\Sigma}_t^{(1:2)}$
+\end{algorithmic}
+\end{algorithm}
+
+%==============================================================================
+\section{Results}
+%==============================================================================
+
+\subsection{Simulated data experiments}\label{sec:syn}
+
+We first test the Multinomial EnKF on simulated data with a known truth, in five experiments of increasing complexity (\Cref{tab:syn}). In every experiment the process error is unknown to the filter and is learned jointly with the state and the disturbance, as in \Cref{alg:multinomial}; for comparison we also run the same filter with the process precision fixed at its true value. Each multi-pool experiment simulates 25 years at a site spun up to steady state, with a disturbance in year 10. Every pool is observed, with $R = \operatorname{diag}(0.25, 10, 1)$ for (leaf, soil, wood) unless stated otherwise, and the true process standard deviation is $0.32$ for every pool. The three per-pool precisions are learned on a $16^3$ log-spaced product grid with a log-uniform prior. The filter's forecast ensemble draws VSEM parameters and drivers from the calibration ensemble, so it does not know the true member's parameters.
+
+\begin{table}[t]
+\centering\small
+\caption{Synthetic experiments (single seed, $\tau$ learned on the 3-D grid). $P$ is the posterior probability of the true disturbance class in year 10; ``max elsewhere'' is the largest posterior probability of any disturbance in another year. RMSE is of the analysis median against the truth, $\tau$ learned / $\tau$ known. Process sd is $\sqrt{\E[1/\tau \mid y_{1:25}]}$ (truth 0.32).}
+\label{tab:syn}
+\setlength{\tabcolsep}{3pt}\footnotesize
+\begin{tabular}{lcccccc}
+\toprule
+& & & \multicolumn{3}{c}{RMSE, learned / known} & process sd\\
+experiment & $P$ (year 10) & max elsewhere & leaf & soil & wood & leaf, soil, wood\\
+\midrule
+single disturbance & 1.000 & 0.32 & 0.36 / 0.34 & 1.51 / 1.56 & 0.52 / 0.53 & 0.33, 0.39, 0.18\\
+harvest / defoliation & 0.960 & 0.001 & 0.46 / 0.53 & 1.24 / 1.09 & 0.87 / 1.15 & 0.74, 0.35, 1.15\\
+PFT switching & 1.000 & 0.39 & 0.38 / 0.38 & 1.63 / 1.74 & 0.50 / 0.50 & 0.24, 0.35, 0.19\\
+two sites (site 1 disturbed) & 1.000 & 0.05 & 0.36 / 0.33\textsuperscript{a} & 1.98 / 2.12\textsuperscript{a} & 0.40 / 0.40\textsuperscript{a} & 0.46, 0.30, 0.52\\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\footnotesize\textsuperscript{a} site 1; at site 2 the RMSEs are 0.42 / 0.39, 2.21 / 2.31 and 0.53 / 0.52.
+\end{table}
+
+\subsubsection{Single site, single pool}
+
+We begin with the logistic LAI example of the Methods: $r = 0.1$, $K = 6$, process sd $0.25$, observation sd $0.75$, and a disturbance in step 10 that resets LAI to a draw from $\Norm(1, 0.5^2)$. The prior probability of disturbance is $0.005$ per step, the process precision is learned on a 200-point log-spaced grid, and the run is 100 steps long. In step 10 the true LAI is $1.08$ and the observation $0.59$. The EnKF without disturbance places the analysis median at $5.06$ and the EnKF whose ensemble includes disturbance at $3.95$; both then drift downward over several years, so that over steps 10--25 their analysis RMSEs are $1.48$ and $0.93$ (\Cref{fig:sp}a). The Multinomial EnKF assigns the disturbance a posterior probability of $0.97$ in step 10, places the analysis median at $0.88$, and tracks the recovery with an RMSE of $0.29$ over the same steps. Outside step 10 the posterior probability of disturbance never exceeds $0.01$ (\Cref{fig:sp}b). Over the whole run the truth lies within the 95\% analysis interval in 92\% of steps, the overall RMSE ($0.40$) is close to that of the same filter given the true process precision ($0.33$), and the learned process sd at the end of the run is $\sqrt{\E[1/\tau]} = 0.22$ (posterior median $0.19$; truth $0.25$).
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{sp-compare.pdf}\\(a)
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{sp-pdist.pdf}\\(b)
+\end{minipage}
+\caption{Single site, single pool. (a) 95\% analysis intervals of the EnKF without disturbance, the EnKF with disturbance in the ensemble, and the Multinomial EnKF, with the truth, the data and the posterior probability of disturbance. (b) Posterior probability of disturbance with $\tau$ learned and known.}
+\label{fig:sp}
+\end{figure}
+
+\subsubsection{Single site, multiple pools}
+
+We next use VSEM with a single disturbance type, a harvest that retains a random fraction (mean 0.1, sd 0.15) of leaf and wood and moves 25\% of the removed carbon to the soil; the prior probability of disturbance is $0.05$ every year. For a single random seed the filter assigns the harvest posterior probability $1.00$ and follows the collapse and regrowth of the leaf and wood pools and the pulse of carbon into the soil (\Cref{fig:mp}a). The learned process sd moves away from the log-uniform prior but remains wide after 25 annual observations: its 95\% interval spans about a factor of 10 and contains the truth (\Cref{fig:mp}b). Learning $\tau$ costs little accuracy: the analysis RMSEs are within 5\% of those of the filter given the true $\tau$ for leaf and wood, and lower for soil (\Cref{tab:syn}).
+
+To check that this is not specific to one realization, we repeated the experiment for 21 seeds, each with new drivers, parameters, truth and observations (\Cref{fig:mp}c). The harvest posterior probability in year 10 has median 1.00 and minimum 0.89; no other seed-year (0 of 504) exceeds 0.5. Eight seed-years exceed 0.2, all after the harvest and all in years where an observation was clipped at zero; no unclipped year exceeds 0.2. The truth lies inside the 95\% analysis interval in 94\% (leaf), 93\% (soil) and 94\% (wood) of years, and the median RMSE ratio relative to the filter given the true $\tau$ is 0.98, 1.02 and 1.01. The year-25 95\% interval for the process sd contains the truth in 16, 20 and 17 of the 21 seeds; its posterior median is 1.47, 0.68 and 1.47 times the truth (medians over seeds).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{syn-states.pdf}\\(a)\\[4pt]
+\begin{minipage}{0.56\textwidth}\centering
+  \includegraphics[width=\textwidth]{syn-tau.pdf}\\(b)
+\end{minipage}\hfill
+\begin{minipage}{0.42\textwidth}\centering
+  \includegraphics[width=\textwidth]{syn-seeds.pdf}\\(c)
+\end{minipage}
+\caption{Single site, multiple pools. (a) Analysis of each pool and posterior probability of disturbance (seed 42). (b) Posterior of the process sd of each pool. (c) Posterior probability of disturbance across 21 seeds.}
+\label{fig:mp}
+\end{figure}
+
+\subsubsection{Single site, multiple disturbance types}
+
+To test whether the filter can tell disturbance types apart, we add a defoliation type to the harvest, with prior probabilities $0.9$ (none), $0.05$ (harvest) and $0.05$ (defoliation) each year; the filter carries one history group per type. The true harvest in year 10 receives posterior probability $0.96$ and defoliation $0.04$, and every other year is assigned to the undisturbed class with probability above $0.99$ (\Cref{fig:md}a). Here the learned leaf and wood process sds ($0.74$ and $1.15$) are well above the truth. The forecast draws a different ensemble member's parameters and driver every year while the truth keeps one member's throughout, so the systematic gap between them is absorbed as process error. With that extra process error the leaf and wood analyses are more accurate than those of the filter given the true $\tau$, whose forecasts are too confident (wood RMSE $0.87$ against $1.15$), at the cost of a slightly worse soil analysis (\Cref{fig:md}b, \Cref{tab:syn}). Giving every member the true parameters and drivers removes this gap and the learned sd then recovers the truth.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{md-type.pdf}\\(a)
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{md-cstem.pdf}\\(b)
+\end{minipage}
+\caption{Single site, two disturbance types. (a) Posterior probability of each class (lines: $\tau$ learned; points: $\tau$ known); the dotted line marks the true harvest. (b) Wood carbon analysis.}
+\label{fig:md}
+\end{figure}
+
+\subsubsection{Single site, PFT switching}
+
+Disturbance can also change the vegetation that regrows. In this experiment a removal in year 10 switches the site from a tree-like plant functional type (PFT 1, with a ten-fold longer wood residence time) to PFT 2, while a defoliation leaves the PFT unchanged; the wood observation error is $0.5$. The filter carries four history groups, undisturbed PFT 1 and 2, defoliated PFT 1 and disturbed PFT 2, each forecast with the parameters of its PFT. The removal receives posterior probability $1.00$ in year 10, and the posterior probability of PFT 2 jumps from 0 to 1 in year 10 and stays there (\Cref{fig:pft}). Defoliation never exceeds $0.06$. The analysis RMSEs match those of the filter given the true $\tau$ (\Cref{tab:syn}).
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{pft-type.pdf}\\(a)
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{pft-pft.pdf}\\(b)
+\end{minipage}
+\caption{Single site, PFT switching. (a) Posterior probability of each disturbance class. (b) Posterior probability that the site is in PFT 2 after each step.}
+\label{fig:pft}
+\end{figure}
+
+\subsubsection{Multiple sites, single disturbance}
+
+Finally we assimilate two sites jointly, with a six-dimensional state (three pools at each site), every pool observed with $R = \operatorname{diag}(0.5, 10, 1)$ at each site, and one process precision per pool shared by the two sites. The filter carries four disturbance scenarios: neither site, site 1 only, site 2 only, and both. Site 1 is harvested in year 10. The filter assigns site 1 a posterior probability of disturbance of $1.00$ in year 10 and at most $0.05$ in any other year, while at site 2 it stays below $0.001$ throughout (\Cref{fig:ms}). The analysis RMSEs at both sites are within 10\% of those of the filter given the true $\tau$ (\Cref{tab:syn}).
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{ms-pdist.pdf}\\(a)
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}\centering
+  \includegraphics[width=\textwidth]{ms-cstem1.pdf}\\(b)
+\end{minipage}
+\caption{Two sites, single disturbance. (a) Posterior probability of disturbance at each site. (b) Wood carbon analysis at the disturbed site.}
+\label{fig:ms}
+\end{figure}
+
+%------------------------------------------------------------------------------
+\subsection{Oregon above-ground biomass}\label{sec:or}
+
+\paragraph{Set-up.}
+We applied the filter to 538 forest pixels in western Oregon (Landsat ARD tile h03v04), sampled stratified by disturbance class. Observations are annual above-ground biomass maps for 1990--2017, converted to wood carbon (kg C m$^{-2}$); only wood is observed, $H = (0, 0, 1)$. An annual disturbance product for 1985--2012 labels each pixel-year as undisturbed or as other, cut, road, fire or biotic disturbance. Disturbances are modeled with $D = 16$ types (other, cut, fire and biotic, each split into clusters fitted to observed biomass losses), each retaining a random fraction of leaf and wood and moving part of the removed carbon to the soil. Only the wood process precision is learned, on a 200-point log-spaced grid covering process sds of $0.01$--$3$ kg C m$^{-2}$ with a Gamma prior; the forecast uses $N = 100$ importance samples, and the online bias correction is applied to the analysis. We ran every site under eight settings, $538 \times 8 = 4304$ runs in all, crossing:
+\begin{itemize}
+    \item observation error magnitude from GEDI or from LandTrendr comparisons (LandTrendr's $R$ is several times larger);
+    \item heteroskedastic ($R_t = a\,y_t + b$) or constant observation error;
+    \item with or without the disturbance product. Without it, $p_t$ and $\pi_k$ are background disturbance rates every year; with it, they are set from the product's accuracy in the years it flags a disturbance.
+\end{itemize}
+
+\paragraph{Metrics.}
+We summarize each setting by: the share of observations (after the first) inside the central 95\% and 50\% of their one-step-ahead forecast (PIT; calibrated values 95\% and 50\%); a filter-divergence check, the share of sites whose final observation lies inside the 95\% analysis interval; the detection rate, the share of site-years with $P(z_t = 1 \mid \mathcal D_t) > 0.5$, among the 151 site-years in which observed wood fell by more than 3 kg C m$^{-2}$ and the 218 in which it fell by 1--3 kg C m$^{-2}$; the false-alarm rate, the same share among the 7548 unflagged site-years with an absolute change below 0.5 kg C m$^{-2}$; and the median over sites of the learned process sd $\sqrt{\E[1/\tau \mid \mathcal D_{2017}]}$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\textwidth]{or-site300.pdf}
+\caption{Site 300 (GEDI, heteroskedastic $R$, with the disturbance product): wood carbon analysis and one-step-ahead forecast, posterior probability of disturbance, and the learned process sd.}
+\label{fig:site300}
+\end{figure}
+
+\paragraph{A single site.}
+\Cref{fig:site300} shows one site whose wood carbon falls from about 15 to 5 kg C m$^{-2}$ over 2003--04. The filter assigns the 2004 disturbance a posterior probability of $1.00$ both with and without the product, the analysis follows the drop within a single year, and the learned process sd settles at $0.09$ kg C m$^{-2}$. The large miss of the first forecast, in 1990, comes from the population-wide initial-condition prior.
+
+\begin{table}[t]
+\centering\small
+\caption{Results for the eight Oregon settings (538 sites each). Metrics are defined in the text; process sd in kg C m$^{-2}$.}
+\label{tab:or}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccccccc}
+\toprule
+& & \multicolumn{2}{c}{PIT in} & final & \multicolumn{2}{c}{detect, loss} & false & process \\
+\cmidrule(lr){3-4}\cmidrule(lr){6-7}
+observation error & product & 95\% & 50\% & in band & $>$ 3 & 1--3 & alarm & sd \\
+\midrule
+GEDI, heterosk.       & yes & 98\%  & 60\% & 95\% & 99\% & 58\% & 0\% & 0.09 \\
+GEDI, heterosk.       & no  & 97\%  & 74\% & 93\% & 99\% & 30\% & 0\% & 0.11 \\
+GEDI, constant        & yes & 99\%  & 69\% & 92\% & 92\% & 48\% & 0\% & 0.13 \\
+GEDI, constant        & no  & 98\%  & 84\% & 92\% & 89\% & 3\%  & 0\% & 0.12 \\
+LandTrendr, heterosk. & yes & 100\% & 76\% & 92\% & 86\% & 50\% & 0\% & 0.19 \\
+LandTrendr, heterosk. & no  & 99\%  & 90\% & 92\% & 68\% & 0\%  & 0\% & 0.16 \\
+LandTrendr, constant  & yes & 100\% & 77\% & 92\% & 85\% & 51\% & 0\% & 0.20 \\
+LandTrendr, constant  & no  & 99\%  & 90\% & 93\% & 60\% & 0\%  & 0\% & 0.17 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Filter divergence and calibration.}
+In every setting the final observation lies inside the 95\% analysis interval at 92--95\% of sites (\Cref{tab:or}), so the filter does not diverge from the data over the 28-year record, including at sites that were disturbed. The one-step-ahead forecasts are, however, too wide rather than too narrow: 97--100\% of observations fall in the central 95\% of their forecast and 60--90\% in the central 50\%, giving a humped PIT histogram (\Cref{fig:or-pit}). The excess width is largest with LandTrendr's larger observation error and without the product, and the product narrows the forecast because, in a flagged year, it no longer needs to cover both the undisturbed and disturbed branches.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{or-pit.pdf}
+\caption{PIT histograms of every observation after the first, all 538 sites, for the four observation-error models with and without the disturbance product. A calibrated forecast gives a flat histogram (dashed).}
+\label{fig:or-pit}
+\end{figure}
+
+\paragraph{Probability of disturbance and disturbance magnitude.}
+The posterior probability of disturbance rises with the observed loss of wood carbon, and the loss needed to call a disturbance depends on the observation error (\Cref{fig:or-2004}). Large losses ($> 3$ kg C m$^{-2}$) are detected in 89--99\% of site-years under GEDI errors, but LandTrendr's error hides a third of them (60--68\% detected). Losses of 1--3 kg C m$^{-2}$ are mostly missed without the product (0--30\%). No setting raises a false alarm in a quiet unflagged year (0 of 7548 site-years).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{or-2004.pdf}
+\caption{Posterior probability of disturbance in 2004 against the 2003--04 loss of wood carbon, for each setting. Each point is a site, red if the product flags 2004. Line: logistic GAM over flagged sites; vertical dashed line is biomass loss corresponding to $0.5$ probability of disturbance.}
+\label{fig:or-2004}
+\end{figure}
+
+\paragraph{Effect of using the disturbance product.}
+The product leaves unflagged sites essentially unchanged (with the product, the posterior probability of disturbance in 2004 at an unflagged site never exceeds 0.15) and mainly helps with mid-sized losses, raising detection of 1--3 kg C m$^{-2}$ losses from 0--30\% to about 50\% (\Cref{tab:or}, \Cref{fig:or-product}). Losses above about 3 kg C m$^{-2}$ are found with or without it. With the product, flagged sites start from a high prior probability of disturbance: flagged sites can be called disturbed even when no wood was lost. This matters because many flags have no visible loss in the biomass record: 235 of the 422 sites flagged in 2004 lost less than 0.5 kg C m$^{-2}$ that year, as did 83\% of all flagged site-years. For those 235 sites the median posterior probability of disturbance is 0.38 with the product and 0.01 without it under GEDI heteroskedastic errors. With small observation error the data can overrule the product; with LandTrendr's larger error they cannot, and 82--85\% of flagged site-years without visible loss are still called disturbed.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.74\textwidth]{or-product.pdf}
+\caption{Effect of the disturbance product on the posterior probability of disturbance in 2004 (GEDI, heteroskedastic $R$), by site.}
+\label{fig:or-product}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+% Remaining work (from the draft outline):
+%   - extend the full method to multi-dimensional observations / multiple sites for the OR data
+%   - change the filter-divergence metric (currently: final observation inside the 95% analysis band)
+% ---------------------------------------------------------------------------
+
+\end{document}

@@ -7,9 +7,9 @@ Data-generating process (switching Euler-discretised Lorenz96):
 with phi^{(1)} = 8 * 1 and phi^{(2)} ~ N(8 * 1, I) (drawn once).
 
 Assumed state-space model (what the filters use):
-    theta_{t+D} ~ N(theta_t + D * L96(theta_t; phi^{(1)}), D^2 I)
-    y_t         ~ N(theta_t, 5 I)
-so the filter's model is misspecified whenever m_t = 2.
+    theta_{t+D} ~ N(theta_t + D * L96(theta_t; phi^{(1)}), Q)
+    y_t         ~ N(theta_t, R)
+where Q = D^2 I and R = 5I, so the filter's model is misspecified whenever m_t = 2.
 """
 from dataclasses import dataclass
 
