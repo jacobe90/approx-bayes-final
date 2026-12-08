@@ -2,3 +2,4 @@ jax
 optax
 matplotlib
 numpy
+pytest

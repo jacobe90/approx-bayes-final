@@ -16,8 +16,10 @@ import optax.tree_utils as otu
 
 
 class FilterResult(NamedTuple):
-    means: jax.Array  # (T, d) filtering means m_k
-    covs: jax.Array   # (T, d, d) filtering covariances P_k
+    means: jax.Array       # (T, d) filtering means m_k
+    covs: jax.Array        # (T, d, d) filtering covariances P_k
+    pred_means: jax.Array  # (T, d) forecast means m~_k
+    pred_covs: jax.Array   # (T, d, d) forecast covariances P~_k
 
 
 def _sym(P):
@@ -47,10 +49,10 @@ def run_ekf(f, h, Q, R, m0, P0, ys) -> FilterResult:
         m, P = carry
         m_pred, P_pred = ekf_predict(f, Q, m, P)
         m, P = ekf_update(h, R, m_pred, P_pred, y)
-        return (m, P), (m, P)
+        return (m, P), (m, P, m_pred, P_pred)
 
-    _, (ms, Ps) = jax.lax.scan(step, (m0, P0), ys)
-    return FilterResult(ms, Ps)
+    _, out = jax.lax.scan(step, (m0, P0), ys)
+    return FilterResult(*out)
 
 
 # --------------------------------------------------------------------------- #
@@ -79,7 +81,7 @@ def _lbfgs_minimise(fun, x0, cfg: ProConfig):
     def cond(carry):
         _, state, it, stall, _ = carry
         g = otu.tree_get(state, "grad")
-        gnorm = otu.tree_l2_norm(g)
+        gnorm = otu.tree_norm(g)
         return (it == 0) | ((it < cfg.n_inner) & (gnorm > cfg.gtol) & (stall < cfg.patience))
 
     def body(carry):
@@ -170,7 +172,7 @@ def run_ekf_pro(f, h, Q, R, m0, P0, ys, cfg: ProConfig = ProConfig()) -> FilterR
         m, P = carry
         m_pred, P_pred = ekf_predict(f, Q, m, P)
         m, P = pro_update(h, R, m_pred, P_pred, y, cfg)
-        return (m, P), (m, P)
+        return (m, P), (m, P, m_pred, P_pred)
 
-    _, (ms, Ps) = jax.lax.scan(step, (m0, P0), ys)
-    return FilterResult(ms, Ps)
+    _, out = jax.lax.scan(step, (m0, P0), ys)
+    return FilterResult(*out)
