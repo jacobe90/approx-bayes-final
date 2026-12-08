@@ -184,16 +184,6 @@
       \end{align*}
     \end{column}
   \end{columns}
-  \vspace{4pt}
-  \textbf{Iterated EKF (IEKF).} The update above linearises $h$ only once, at $\mt$. The IEKF
-  re-linearises at the latest mean: $m^{(0)}=\mt$ and, with $H_i=\partial_x h(m^{(i)},0)$,
-  \[
-    m^{(i+1)}=\mt+K_i\big(y_k-h(m^{(i)},0)-H_i(\mt-m^{(i)})\big),\qquad
-    K_i=\Pt H_i\T\big(H_i\Pt H_i\T+R_k\big)^{-1}.
-  \]
-  Each iteration is a Gauss--Newton step on the MAP problem
-  $\min_x \|y_k-h(x)\|^2_{R_k^{-1}}+\|x-\mt\|^2_{\Pt^{-1}}$; one iteration is the EKF.
-  $I$ iterations cost $O(I\,d^3)$.
 \end{frame}
 
 \begin{frame}{KF on toy data}
@@ -394,8 +384,7 @@
     \Pt=F_xP_{k-1}F_x\T+F_\epsilon\Lambda_{k-1}F_\epsilon\T.
   \]
   \textbf{Update:} linearise $h$ not at $\mt$ but at the \emph{current} PrO mean
-  $m_k^\star=m_k^\star(P^{(t)})$, re-linearising every outer iteration (as in the iterated
-  EKF):
+  $m_k^\star=m_k^\star(P^{(t)})$, re-linearising every outer iteration:
   \begin{align*}
     S_k(P)&=H_x(m_k^\star)\,P\,H_x(m_k^\star)\T+H_\xi(m_k^\star)\,R_k\,H_\xi(m_k^\star)\T,\tag{12}\\
     v_k(m)&=y_k-h(m_k^\star,0)-H_x(m_k^\star)\,(m-m_k^\star).\tag{13}
