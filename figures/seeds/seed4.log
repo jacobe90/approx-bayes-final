@@ -1,0 +1,6 @@
+EKF      done in    7.2s
+EKF-PrO  done in  167.0s
+fraction of time misspecified: 0.389
+EKF      mean L_t =   2.884   RMSE/dim = 0.403
+EKF-PrO  mean L_t =   2.290   RMSE/dim = 0.307
+saved figures/seeds/seed4.png
