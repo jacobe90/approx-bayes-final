@@ -1,0 +1,596 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+% Talk on Shen, Duran-Martin & Oates (2026), "Predictively-Oriented Kalman Filtering".
+% ~25 minutes. Build: tectonic pro-kf-slides.tex
+
+\usetheme{default}
+\usefonttheme{professionalfonts}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{\hfill\insertframenumber\,/\,\inserttotalframenumber\hspace*{1.2em}\vspace*{0.8em}}
+\definecolor{accent}{HTML}{6B2FA0}
+\definecolor{kfteal}{HTML}{2A9D8F}
+\setbeamercolor{frametitle}{fg=accent}
+\setbeamercolor{title}{fg=accent}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{block title}{fg=white,bg=accent}
+\setbeamercolor{block body}{bg=accent!6}
+\setbeamercolor{block title alerted}{fg=white,bg=kfteal}
+\setbeamercolor{block body alerted}{bg=kfteal!7}
+\setbeamertemplate{blocks}[rounded]
+\setbeamertemplate{itemize items}[circle]
+\setbeamertemplate{theorems}[numbered]
+
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\graphicspath{{slides-fig/}}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\KL}{\mathrm{KL}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\T}{^{\top}}
+\newcommand{\Pt}{\tilde P_k}
+\newcommand{\mt}{\tilde m_k}
+\newcommand{\pce}{\stackrel{+C}{=}}
+
+\newtheorem{proposition}{Proposition}
+
+\title{Predictively-Oriented Kalman Filtering}
+\subtitle{Shen, Duran-Martin \& Oates (2026)}
+\author{Reading-group presentation}
+\date{}
+
+\begin{document}
+
+% ------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+  \centering\small
+  Filtering when the state-space model is \emph{wrong}:\\
+  replace Bayes' update by a predictively-oriented (PrO) variational update.
+\end{frame}
+
+\begin{frame}{Plan}
+  \begin{enumerate}
+    \item The filtering problem (linear and nonlinear)
+    \item Kalman filter and extended Kalman filter
+    \item What goes wrong under model misspecification
+    \item KF-PrO and EKF-PrO: objective, Propositions 1--3, algorithm
+    \item Guarantees relative to the KF (Proposition 4)
+    \item Lorenz96 experiment
+  \end{enumerate}
+\end{frame}
+
+% ==================================================================
+\section{The filtering problem}
+
+\begin{frame}{State-space models}
+  Latent states $x_k\in\R^d$, observations $y_k\in\R^p$, $k=1,2,\dots$
+  \[
+    x_k = f(x_{k-1},\epsilon_k), \qquad y_k = h(x_k,\xi_k),
+  \]
+  with $(\epsilon_k)$, $(\xi_k)$ independent noise sequences. Equivalently, a Markov transition
+  kernel and a measurement density
+  \[
+    p(x_k\mid x_{k-1}), \qquad p(y_k\mid x_k).
+  \]
+  \begin{block}{Filtering problem}
+    Compute, online in $k$, the \emph{filtering distribution} $p(x_k\mid y_{1:k})$, where
+    $y_{1:k}=(y_1,\dots,y_k)$.
+  \end{block}
+  \begin{itemize}
+    \item Static parameters $\theta$ of $f,h$ can be appended to the state with trivial
+      dynamics $\theta_k=\theta_{k-1}$.
+    \item Notation: $q_{k\mid l}$ = belief about $x_k$ given $y_{1:l}$; so $q_{k\mid k-1}$ is the
+      \emph{predictive}, $q_{k\mid k}$ the \emph{filtering} distribution.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The Bayesian filtering recursion}
+  Two steps per time point:
+  \begin{align*}
+    \text{Predict (Chapman--Kolmogorov):}\quad
+      & q_{k\mid k-1}(x_k) = \int p(x_k\mid x_{k-1})\,q_{k-1\mid k-1}(x_{k-1})\,dx_{k-1},\\[4pt]
+    \text{Update (Bayes):}\quad
+      & q_{k\mid k}(x_k) = \frac{p(y_k\mid x_k)\,q_{k\mid k-1}(x_k)}{\int p(y_k\mid x)\,q_{k\mid k-1}(x)\,dx}.
+  \end{align*}
+  \begin{itemize}
+    \item Exact, but the integrals are intractable in general: $q_{k\mid k}$ is an arbitrary
+      density on $\R^d$.
+    \item Two routes: (i) special structure with a closed form (linear--Gaussian $\Rightarrow$
+      KF), (ii) approximation (linearisation $\Rightarrow$ EKF; particles; ensembles, \dots).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Linear--Gaussian case}
+  \[
+    x_k\mid x_{k-1}\sim\N(A_{k-1}x_{k-1},\,\Lambda_{k-1}),\qquad
+    y_k\mid x_k\sim\N(H_kx_k,\,R_k),\qquad \Lambda_{k-1},R_k\succ0.
+  \]
+  \begin{itemize}
+    \item Gaussians are closed under affine maps, convolution and conditioning, so if
+      $q_{k-1\mid k-1}=\N(m_{k-1},P_{k-1})$ then $q_{k\mid k-1}$ and $q_{k\mid k}$ are Gaussian.
+    \item The whole recursion reduces to updating $(m_k,P_k)$: $O(d^3)$ per step.
+  \end{itemize}
+  \vspace{4pt}
+  \textbf{Nonlinear case.} $f,h$ nonlinear (and/or non-Gaussian noise): the filtering
+  distribution is no longer Gaussian, and no finite-dimensional recursion exists in general.
+  Gaussian filters \emph{project} back onto Gaussians each step.
+\end{frame}
+
+% ==================================================================
+\section{KF and EKF}
+
+\begin{frame}{The Kalman filter}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Predict}
+      \begin{align*}
+        \mt &= A_{k-1}m_{k-1},\\
+        \Pt &= A_{k-1}P_{k-1}A_{k-1}\T+\Lambda_{k-1}.
+      \end{align*}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Update}
+      \begin{align*}
+        v_k &= y_k-H_k\mt &&\text{(innovation)}\\
+        S_k &= H_k\Pt H_k\T+R_k &&\text{(innovation cov.)}\\
+        K_k &= \Pt H_k\T S_k^{-1} &&\text{(Kalman gain)}\\
+        m_k &= \mt+K_kv_k,\\
+        P_k &= \Pt-K_kS_kK_k\T.
+      \end{align*}
+    \end{column}
+  \end{columns}
+  \vspace{4pt}
+  Information form: $P_k^{-1}=\Pt^{-1}+H_k\T R_k^{-1}H_k$, \ $K_k=P_kH_k\T R_k^{-1}$.
+  \vspace{2pt}
+  \begin{alertblock}{Key structural fact}
+    The covariance recursion (a Riccati equation) \emph{does not involve the data}:
+    $P_k$ depends on $(A,H,\Lambda,R)$ only, never on $y_{1:k}$.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Filtering as optimisation}
+  For a loss $\ell(y;q)$, define the update as a variational problem regularised towards the
+  predictive:
+  \[
+    q_{k\mid k} = \operatorname*{arg\,min}_{q\in\mathcal{P}(\R^d)}\;
+      \ell(y_k;q) + \KL\big(q\,\|\,q_{k\mid k-1}\big).
+    \tag{4}
+  \]
+  \begin{block}{Bayes loss (Gibbs variational principle / Donsker--Varadhan)}
+    With $\ell^{\mathrm{Bayes}}(y;q)=-\int\log p(y\mid x)\,q(x)\,dx$, the minimiser of (4) is
+    exactly Bayes' rule, $q_{k\mid k}\propto p(y_k\mid x)\,q_{k\mid k-1}$. In the
+    linear--Gaussian case this \emph{is} the Kalman filter.
+  \end{block}
+  \textit{Why:} $\ell^{\mathrm{Bayes}}+\KL(q\|q_{k\mid k-1})=\KL(q\,\|\,q^{\mathrm{Bayes}})
+  -\log Z_k$.
+  \vspace{4pt}
+
+  Generalised Bayes (e.g.\ WoLF) changes $\ell$, e.g.\ by down-weighting
+  $\log p(y_k\mid x)$ when $y_k$ is far from its prediction. \emph{PrO changes $\ell$ differently}
+  (Section 4).
+\end{frame}
+
+\begin{frame}{The extended Kalman filter}
+  Model with additive or general noise, $\epsilon_k\sim\N(0,\Lambda_k)$, $\xi_k\sim\N(0,R_k)$.
+  Replace $f,h$ by first-order Taylor expansions about the current mean.
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Predict} (linearise $f$ at $m_{k-1}$)
+      \begin{align*}
+        \mt &= f(m_{k-1},0),\\
+        \Pt &= F_x P_{k-1}F_x\T+F_\epsilon\Lambda_{k-1}F_\epsilon\T,
+      \end{align*}
+      $F_x=\partial_x f(m_{k-1},0)$, $F_\epsilon=\partial_\epsilon f(m_{k-1},0)$.
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Update} (linearise $h$ at $\mt$)
+      \begin{align*}
+        v_k &= y_k-h(\mt,0),\\
+        S_k &= H_x\Pt H_x\T+H_\xi R_kH_\xi\T,\\
+        K_k &= \Pt H_x\T S_k^{-1},\\
+        m_k &= \mt+K_kv_k,\quad P_k=\Pt-K_kS_kK_k\T.
+      \end{align*}
+    \end{column}
+  \end{columns}
+  \vspace{6pt}
+  \begin{itemize}
+    \item \emph{Iterated EKF}: re-linearise $h$ about the updated mean and repeat
+      (Gauss--Newton on the MAP problem).
+    \item Same cost as the KF; exact when $f,h$ are affine.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{KF on toy data (paper, Fig.~1, left column)}
+  \begin{columns}[c]
+    \begin{column}{0.36\textwidth}
+      \centering\includegraphics[height=0.78\textheight]{fig1_kf.png}
+    \end{column}
+    \begin{column}{0.62\textwidth}
+      Gaussian location model ($d=p=1$):
+      \[
+        x_k=x_{k-1}+\epsilon_k,\quad y_k=x_k+\xi_k,
+      \]
+      $A=H=1$, $R=1$, $\Lambda=10^{-4}$. Circles: $y_k$; red: true $x_k$; grey: posterior
+      predictive band.
+      \vspace{4pt}
+      \begin{itemize}
+        \item \textbf{Outlier} (top): each outlier drags the mean, and the band does not widen.
+        \item \textbf{Systematic} (bottom): the truth jumps at $k=20$; the model says jumps are
+          impossible ($\Lambda$ tiny). The KF approaches the new level slowly, with a
+          confidently \emph{wrong} band.
+      \end{itemize}
+      (Linear model, so EKF $\equiv$ KF here.)
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ==================================================================
+\section{Misspecification}
+
+\begin{frame}{Why the (E)KF fails under misspecification}
+  \textbf{1. Uncertainty never reacts to surprise.} $P_k$ is data-independent. A residual
+  $v_k$ of 1 or of 100 standard deviations produces the same $P_k$.
+  \vspace{4pt}
+
+  \textbf{2. Small process noise $\Rightarrow$ small gain $\Rightarrow$ slow recovery.}
+  For the toy model the Riccati fixed point is
+  \[
+    P_\infty^2+\Lambda P_\infty=\Lambda R
+    \;\Longrightarrow\; P_\infty\approx\sqrt{\Lambda R}=10^{-2},\qquad K_\infty\approx10^{-2},
+  \]
+  so after a jump the error decays like $(1-K_\infty)^k$: a time-scale of $\sim100$ steps.
+  \vspace{4pt}
+
+  \textbf{3. Bayesian concentration is blind to misspecification.} Static case
+  $y_i=\theta+\xi_i$: the posterior is $\N\!\big(\bar y_n,\,\sigma^2/n\big)$ asymptotically,
+  collapsing onto a ``best'' $\theta^\star$ whether or not the model is right (Miller 2021).
+  Generalised-Bayes posteriors collapse too.
+  \vspace{4pt}
+
+  \textbf{4. Errors propagate.} An overconfident $q_{k\mid k}$ becomes an overconfident prior
+  $q_{k+1\mid k}$: the filter can \emph{diverge}.
+\end{frame}
+
+\begin{frame}{Existing remedies, and their cost}
+  \begin{itemize}
+    \item \textbf{Richer models} (heavy-tailed noise, inverse-Wishart, switching, variational
+      noise estimation): need to know \emph{how} the model is wrong; more parameters.
+    \item \textbf{Generalised Bayes} (robust losses, WoLF): down-weight observations that look
+      like outliers. Works for occasional outliers, but under systematic error \emph{every}
+      observation looks like an outlier and gets ignored.
+    \item \textbf{Covariance inflation heuristics}: tuning constants.
+  \end{itemize}
+  \vspace{6pt}
+  \begin{block}{Goal of the paper}
+    A Gaussian filter, at EKF-like cost, with \emph{no hyper-parameters}, whose uncertainty
+    grows exactly when the model fails to predict the data.
+  \end{block}
+\end{frame}
+
+% ==================================================================
+\section{KF-PrO and EKF-PrO}
+
+\begin{frame}{The predictively-oriented loss}
+  \begin{block}{Definition 1 (PrO filtering objective)}
+    \vspace{-8pt}
+    \[
+      \ell^{\mathrm{PrO}}(y_k;q) := -\log\int p(y_k\mid x)\,q(x)\,dx = -\log p_q(y_k).
+    \]
+  \end{block}
+  Compare $\ell^{\mathrm{Bayes}}(y;q)=-\int\log p(y\mid x)\,q(x)\,dx$: \emph{log and integral
+  swapped}.
+  \begin{itemize}
+    \item By Jensen, $\ell^{\mathrm{PrO}}\le\ell^{\mathrm{Bayes}}$, with equality when $q$ is a
+      point mass. Bayes rewards concentrating $q$; PrO scores the \emph{mixture}
+      $p_q(y)=\int p(y\mid x)q(dx)$ as a predictive and can prefer a spread-out $q$.
+    \item $q$ plays the role of a mixing distribution (cf.\ nonparametric MLE, Laird 1978).
+    \item If $y_k\sim p_{\mathrm{true}}$,
+      \[
+        \mathbb{E}_{y_k}\big[\ell^{\mathrm{PrO}}(y_k;q)\big]
+        =\KL\big(p_{\mathrm{true}}\,\|\,p_q\big)+\text{const},
+      \]
+      so PrO targets calibrated predictions. Static theory: PrO posteriors concentrate
+      \emph{iff} the model is well specified.
+    \item Loss and KL are both in nats: no learning rate to tune.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{KF-PrO: Gaussian variational update}
+  Linear--Gaussian model. The minimiser of (4) with $\ell^{\mathrm{PrO}}$ need not be Gaussian,
+  so restrict to the Gaussian family $\mathcal{Q}(\R^d)$:
+  \[
+    q_{k\mid k} := \operatorname*{arg\,min}_{q\in\mathcal{Q}(\R^d)}\;
+      -\log\int p(y_k\mid x)\,q(x)\,dx+\KL\big(q\,\|\,q_{k\mid k-1}\big).
+    \tag{8}
+  \]
+  \begin{itemize}
+    \item \textbf{Prediction step:} identical to the KF,
+      $q_{k\mid k-1}=\N(\mt,\Pt)$ with $\mt=A_{k-1}m_{k-1}$,
+      $\Pt=A_{k-1}P_{k-1}A_{k-1}\T+\Lambda_{k-1}$.
+    \item \textbf{Update step:} a finite-dimensional problem over $(m,P)$,
+      $P\succ0$. No closed form, but a lot of structure (Props 1--3).
+  \end{itemize}
+  \vspace{4pt}
+  Notation: $\displaystyle S_k(P):=H_kPH_k\T+R_k,\qquad v_k(m):=y_k-H_km.$
+\end{frame}
+
+\begin{frame}{Proposition 1: explicit objective}
+  \begin{proposition}[Explicit form of the PrO objective]
+    For $q=\N(m,P)$, the objective in (8) equals, up to an additive constant,
+    \[
+      J_k(m,P) \pce \frac12\Big[\tr\big(\Pt^{-1}P\big)
+        +\big\|\Pt^{-1/2}(m-\mt)\big\|^2
+        +\log\frac{|S_k(P)|}{|P|}
+        +\big\|S_k(P)^{-1/2}v_k(m)\big\|^2\Big].
+    \]
+  \end{proposition}
+  \textit{Proof sketch.} Convolution of Gaussians:
+  $\int\N(y_k;H_kx,R_k)\,\N(x;m,P)\,dx=\N\big(y_k;H_km,\,S_k(P)\big)$, so
+  \[
+    \ell^{\mathrm{PrO}}=\tfrac12\log|S_k(P)|+\tfrac12 v_k(m)\T S_k(P)^{-1}v_k(m)+\text{const},
+  \]
+  and the Gaussian KL is
+  $\KL=\tfrac12\big[\tr(\Pt^{-1}P)+(m-\mt)\T\Pt^{-1}(m-\mt)-d+\log\tfrac{|\Pt|}{|P|}\big]$.
+  \hfill$\square$
+  \vspace{4pt}
+
+  \emph{Reading:} the data enter through a Gaussian likelihood whose noise covariance is
+  $S_k(P)=R_k+H_kPH_k\T$: the variational uncertainty acts as \emph{extra observation noise}.
+\end{frame}
+
+\begin{frame}{Proposition 2: the mean, for fixed $P$}
+  \begin{proposition}[Explicit minimisation over $m$]
+    For fixed $P\succ0$, $m\mapsto J_k(m,P)$ is a strictly convex quadratic, uniquely minimised at
+    \[
+      m_k^\star(P)=\mt+K_k(P)\,\big(y_k-H_k\mt\big),\qquad
+      K_k(P):=\big[\Pt^{-1}+H_k\T S_k(P)^{-1}H_k\big]^{-1}H_k\T S_k(P)^{-1}.
+    \]
+  \end{proposition}
+  \textit{Proof.} Set $\nabla_m J_k=\Pt^{-1}(m-\mt)-H_k\T S_k^{-1}(y_k-H_km)=0$ and solve the
+  (positive definite) linear system. \hfill$\square$
+  \vspace{6pt}
+  \begin{itemize}
+    \item Predict + correct, exactly like the KF. By the push-through identity,
+      \[
+        K_k(P)=\Pt H_k\T\big(H_k\Pt H_k\T+S_k(P)\big)^{-1}
+        =\Pt H_k\T\big(H_k\Pt H_k\T+R_k+H_kPH_k\T\big)^{-1},
+      \]
+      the KF gain with $R_k$ replaced by $R_k+H_kPH_k\T$.
+    \item At $P=0$ this is the KF gain; larger $P$ $\Rightarrow$ smaller gain.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition 3: a difference-of-convex problem in $P$}
+  Profile out the mean: $\Phi_k(P):=J_k\big(m_k^\star(P),P\big)$. This is non-convex in $P$, but:
+  \begin{proposition}[Difference-of-convex (DoC) representation]
+    \[
+      \Phi_k(P)\pce\frac12\Big[
+        \underbrace{\tr(\Pt^{-1}P)-\log|P|
+          +v_k(\mt)\T\big(S_k(P)+H_k\Pt H_k\T\big)^{-1}v_k(\mt)}_{\text{convex in }P}
+        \;-\;\underbrace{\big(-\log|S_k(P)|\big)}_{\text{convex in }P}\Big].
+    \]
+  \end{proposition}
+  \textit{Proof sketch.} With $x=m-\mt$, the $x$-dependent part of $J_k$ is
+  $x\T Bx-2x\T c+v\T S^{-1}v$, $B=\Pt^{-1}+H\T S^{-1}H$, $c=H\T S^{-1}v$. Its minimum is
+  $v\T S^{-1}v-c\T B^{-1}c=v\T(S+H\Pt H\T)^{-1}v$ by Woodbury. \hfill$\square$
+  \vspace{4pt}
+  \begin{itemize}
+    \item Convexity: $P\mapsto-\log|P|$ is convex; $P\mapsto v\T M(P)^{-1}v$ is convex for affine
+      $M(P)\succ0$ (matrix-fractional function); $P\mapsto\log|S_k(P)|$ is concave.
+    \item Only the data-fit term sees $y_k$, and only through the innovation $v_k(\mt)$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Solving for $P$: DoC / majorise--minimise}
+  Linearise the concave part at the current iterate $P^{(t)}$ (tangent plane lies above a
+  concave function):
+  \[
+    \log|S_k(P)|\le\log|S_k(P^{(t)})|+\tr\!\Big(S_k(P^{(t)})^{-1}\big(S_k(P)-S_k(P^{(t)})\big)\Big).
+  \]
+  This gives a convex majoriser, tight at $P^{(t)}$:
+  \[
+    \begin{multlined}[0.85\textwidth]
+    \phi_k(P;P^{(t)})\pce\frac12\Big[\tr(\Pt^{-1}P)-\log|P|
+      +v_k\T\big(S_k(P)+H_k\Pt H_k\T\big)^{-1}v_k\\
+      +\tr\big(S_k(P^{(t)})^{-1}H_kPH_k\T\big)\Big].
+    \end{multlined}
+  \]
+  \begin{block}{Monotone descent}
+    \vspace{-6pt}
+    \[
+      \Phi_k(P^{(t+1)})\le\phi_k(P^{(t+1)};P^{(t)})\le\phi_k(P^{(t)};P^{(t)})=\Phi_k(P^{(t)}).
+    \]
+  \end{block}
+  \begin{itemize}
+    \item Each convex subproblem: L-BFGS over an unconstrained Cholesky parametrisation
+      $P=\Pt^{1/2}LL\T\Pt^{1/2}$, $L$ lower triangular.
+    \item Cost $O(I\,d^3)$ for $I$ inner iterations; no statistical hyper-parameters.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{EKF-PrO: nonlinear $f$ and $h$}
+  \textbf{Prediction:} as in the EKF, linearise $f$ at $m_{k-1}$:
+  \[
+    \mt=f(m_{k-1},0),\qquad
+    \Pt=F_xP_{k-1}F_x\T+F_\epsilon\Lambda_{k-1}F_\epsilon\T.
+  \]
+  \textbf{Update:} linearise $h$ not at $\mt$ but at the \emph{current} PrO mean
+  $m_k^\star=m_k^\star(P^{(t)})$, re-linearising every outer iteration (as in the iterated
+  EKF):
+  \begin{align*}
+    S_k(P)&=H_x(m_k^\star)\,P\,H_x(m_k^\star)\T+H_\xi(m_k^\star)\,R_k\,H_\xi(m_k^\star)\T,\tag{12}\\
+    v_k(m)&=y_k-h(m_k^\star,0)-H_x(m_k^\star)\,(m-m_k^\star).\tag{13}
+  \end{align*}
+  Within one outer step the model is linear, so Props 1--3 apply verbatim.
+\end{frame}
+
+\begin{frame}{Algorithm 1: one EKF-PrO step}
+  \begin{columns}[T]
+    \begin{column}{0.62\textwidth}
+      \begin{block}{}
+      \small
+      \begin{algorithmic}[1]
+        \Require $m_{k-1},P_{k-1}$, observation $y_k$
+        \Ensure $m_k,P_k$
+        \State $(\mt,\Pt)\gets$ prediction step \Comment{as EKF}
+        \State $t\gets0$, \ $P^{(0)}\gets\Pt$ \Comment{start at the prior}
+        \While{not converged}
+          \State $t\gets t+1$
+          \State $P^{(t)}\gets\text{L-BFGS}\big[\phi_k(\,\cdot\,;P^{(t-1)})\big]$
+            \Comment{convex}
+          \State $m^{(t)}\gets m_k^\star(P^{(t)})$ \Comment{Prop.~2}
+          \State re-linearise $h$ at $m^{(t)}$: recompute (12), (13)
+        \EndWhile
+        \State $P_k\gets P^{(t)}$, \ $m_k\gets m^{(t)}$
+      \end{algorithmic}
+      \end{block}
+    \end{column}
+    \begin{column}{0.36\textwidth}
+      \small
+      \textbf{In practice}
+      \begin{itemize}
+        \item fixed number $n_{\text{outer}}$ of DoC steps;
+        \item inner L-BFGS stops at $n_{\text{inner}}$ iterations, gradient norm
+          $<10^{-4}$, or relative improvement $<10^{-7}$ for 3 iterations;
+        \item these are optimisation settings, not statistical ones;
+        \item for linear $h$, step 7 is vacuous: KF-PrO.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ==================================================================
+\section{Guarantees}
+
+\begin{frame}{Proposition 4: conservativity relative to the KF}
+  Let $(m_k^{\mathrm{KF}},P_k^{\mathrm{KF}})$ be the KF update and $(m_k,P_k)$ the KF-PrO
+  update, from a common $q_{k-1\mid k-1}$ (so common $\mt,\Pt$). Write $\preceq$ for the
+  Loewner order.
+  \begin{proposition}[Conservativity of PrO filtering]
+    \begin{enumerate}
+      \item $\big\|m_k-\mt\big\|\le\big\|m_k^{\mathrm{KF}}-\mt\big\|$;
+      \item $\nabla\Phi_k\big(P_k^{\mathrm{KF}}\big)\preceq0$.
+    \end{enumerate}
+  \end{proposition}
+  \begin{itemize}
+    \item \textbf{(1)} The PrO mean moves no further from the prior mean than the KF's:
+      it is no more sensitive to $y_k$.
+    \item \textbf{(2)} At the Kalman covariance, every inflation $P\mapsto P+\Delta$,
+      $\Delta\succeq0$, is a (weak) descent direction: $\langle\nabla\Phi_k,\Delta\rangle\le0$.
+      Minimising $\Phi_k$ locally pushes the uncertainty \emph{above} the KF's.
+    \item In $d=1$, $\Phi_k$ is convex, so $P_k\ge P_k^{\mathrm{KF}}$ globally.
+    \item The inflation is \emph{data-dependent}: a larger innovation $v_k(\mt)$ gives a
+      steeper gradient (next slide), unlike the KF, whose $P_k$ ignores $y_k$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition 4: proof sketch}
+  \textbf{Part 1.} $m_k-\mt=K_k(P_k)\,v$ and $m_k^{\mathrm{KF}}-\mt=K_k(0)\,v$, where
+  $K_k(P)=\Pt H\T(H\Pt H\T+R+HPH\T)^{-1}$: PrO uses the gain of a KF with noise inflated from
+  $R$ to $R+HP_kH\T\succeq R$. The paper bounds $K_k(P)K_k(P)\T$ using
+  $\hat P:=[\Pt^{-1}+H\T S^{-1}H]^{-1}\preceq\Pt$ and $R\preceq S_k(P)$.\\[2pt]
+  {\footnotesize Caveat: for \emph{arbitrary} $P\succeq0$ the norm inequality can fail (ratio
+  $>100$ in random 2-d tests), so optimality of $P_k$ matters. At the actual KF-PrO optimum it
+  held in all 300 random 2-d cases we tried (worst ratio 0.98).}\par\vspace{4pt}
+
+  \textbf{Part 2.} With $M_k(P)=S_k(P)+H\Pt H\T$ and $v=v_k(\mt)$, matrix calculus on Prop.~3:
+  \[
+    \nabla_P\Phi_k(P)=\frac12\Big[\underbrace{\Pt^{-1}-P^{-1}+H\T S_k(P)^{-1}H}_{(*)}
+      \;-\;\underbrace{H\T M_k^{-1}vv\T M_k^{-1}H}_{\succeq0,\ \text{rank one}}\Big].
+  \]
+  At $P=P_k^{\mathrm{KF}}$, using $(P_k^{\mathrm{KF}})^{-1}=\Pt^{-1}+H\T R^{-1}H$:
+  \[
+    (*)=H\T\big[S_k(P_k^{\mathrm{KF}})^{-1}-R^{-1}\big]H\preceq0,
+  \]
+  since $S_k(P)=R+HPH\T\succeq R$. Both terms are $\preceq0$. \hfill$\square$
+\end{frame}
+
+\begin{frame}{KF vs.\ KF-PrO on the toy data (paper, Fig.~1)}
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig1_all.png}
+  \vspace{2pt}
+
+  \small
+  Outliers: KF-PrO's mean barely moves (Part 1) while its band widens (Part 2).
+  Jump: the band balloons at $k=21$; the large $P_{21}$ then gives a large gain via
+  Prop.~2, so $m_{22}$ snaps to the new level.
+\end{frame}
+
+% ==================================================================
+\section{Lorenz96}
+
+\begin{frame}{Lorenz96 experiment: set-up}
+  State $\theta\in\R^{60}$, cyclic indices ($\theta_{0}\equiv\theta_{60}$, etc.):
+  \[
+    \frac{d\theta_i}{dt}=(\theta_{i+1}-\theta_{i-2})\,\theta_{i-1}-\theta_i+\phi_i,
+    \qquad i=1,\dots,60.
+  \]
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Assumed model} (used by the filters)
+      \begin{itemize}
+        \item Euler step, $\Delta=0.002$, forcing $\phi=8\cdot\mathbf 1$;
+        \item $\theta_{t+\Delta}\sim\N\big(\theta_t+\Delta\,g(\theta_t;\phi),\,\Delta^2 I\big)$;
+        \item $y_t\sim\N(\theta_t,\,5I)$: every coordinate observed.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Truth}
+      \begin{itemize}
+        \item a hidden mode $s_t\in\{1,2\}$, a Markov chain with stay probability $0.995$;
+        \item $\phi^{(1)}=8\cdot\mathbf 1$, $\phi^{(2)}\sim\N(8\cdot\mathbf 1,I)$ drawn once;
+        \item same observation model; $N=20{,}000$ steps.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{6pt}
+  Misspecification is \emph{in the dynamics}, intermittently. Metric:
+  $L_t=\|\theta_t-m_t\|$. The filters are EKF and iterated EKF-PrO (plus robust baselines
+  EKF-B and WoLF in the paper).
+\end{frame}
+
+\begin{frame}{Lorenz96: results}
+  \begin{columns}[c]
+    \begin{column}{0.16\textwidth}\small\raggedleft Paper (Fig.~3)\end{column}
+    \begin{column}{0.8\textwidth}\includegraphics[height=0.27\textheight]{fig3_paper.png}\end{column}
+  \end{columns}
+  \begin{columns}[c]
+    \begin{column}{0.16\textwidth}\small\raggedleft Our JAX reproduction\end{column}
+    \begin{column}{0.8\textwidth}\includegraphics[height=0.27\textheight]{fig3_ours.png}\end{column}
+  \end{columns}
+  \vspace{2pt}
+  \begin{itemize}\footnotesize
+    \item Grey: misspecified mode. EKF-PrO stays at $L_t\approx2$--$3$ throughout.
+    \item The EKF's error builds up across misspecified stretches and does not recover in the
+      paper's run; in our run the gap is smaller but EKF-PrO is lower almost everywhere.
+    \item Outlier-robust filters (EKF-B, WoLF) do \emph{worse} than the EKF: systematic errors
+      look like a run of outliers, so the observations are rejected repeatedly.
+  \end{itemize}
+\end{frame}
+
+% ==================================================================
+\begin{frame}{Summary and discussion}
+  \begin{itemize}
+    \item Filtering = KL-regularised loss minimisation. Bayes $\leftrightarrow$
+      $-\int\log p\,dq$; PrO $\leftrightarrow$ $-\log\int p\,dq$.
+    \item Gaussian restriction gives a tractable update: closed-form mean (Prop.~2), DoC problem
+      for the covariance (Prop.~3), solved by monotone MM with L-BFGS.
+    \item Relative to the KF: a more conservative mean, and covariance inflation that grows with
+      the surprise (Prop.~4). No hyper-parameters; EKF-like $O(Id^3)$ cost
+      (about $10$--$20\times$ the KF in wall-clock time).
+    \item Works when the \emph{dynamics} are wrong, where outlier-robust methods fail.
+  \end{itemize}
+  \vspace{4pt}
+  \textbf{Open questions}
+  \begin{itemize}
+    \item Theory: consistency, efficiency, dimension dependence of EKF-PrO.
+    \item The loss scores only predictions of $y$: with partial observations, nothing constrains
+      the unobserved states, and the inflation follows the prior's regression of them on the
+      observed ones.
+    \item Better predict steps (unscented, ensemble) and non-Gaussian families.
+  \end{itemize}
+\end{frame}
+
+\end{document}
