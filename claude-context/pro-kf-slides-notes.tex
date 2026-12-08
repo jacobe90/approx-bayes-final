@@ -1,0 +1,293 @@
+\documentclass[11pt]{article}
+% Speaker notes for pro-kf-slides.pdf: answers to questions about the deck.
+% Build: tectonic pro-kf-slides-notes.tex
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage{tikz}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\setlist{itemsep=2pt,topsep=3pt}
+\setlength{\parskip}{4pt}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\KL}{\mathrm{KL}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\T}{^{\top}}
+\newcommand{\Pt}{\tilde P}
+\newcommand{\mt}{\tilde m}
+\newcommand{\Sym}{\mathbb{S}}
+
+\newtheorem*{fact}{Fact}
+
+\title{Notes on the PrO-KF presentation}
+\author{Jacob Epstein --- MA 881}
+\date{}
+
+\begin{document}
+\maketitle
+
+\noindent These notes answer questions about the slides in
+\texttt{pro-kf-slides.pdf}. Slide numbers refer to the current 23-slide deck. Throughout, the
+time index $k$ is dropped where it is not needed: $\mt,\Pt$ are the predictive mean and
+covariance, $S(P)=HPH\T+R$ and $v=y-H\mt$ is the innovation.
+
+% ------------------------------------------------------------------
+\section{Iterated vs.\ standard EKF (slide 8)}
+
+\paragraph{The difference.} Both filters use the same prediction step. They differ in where
+the measurement function $h$ is linearised in the update.
+\begin{itemize}
+  \item The \textbf{EKF} linearises $h$ once, at the predictive mean $\mt$, and then does a
+    single Kalman update with $H_0=\partial_x h(\mt)$.
+  \item The \textbf{iterated EKF (IEKF)} treats the update as an optimisation problem. The
+    Gaussian prior $\N(\mt,\Pt)$ and the likelihood $\N(y;h(x),R)$ give the
+    MAP (posterior-mode) problem
+    \[
+      \min_x\; g(x),\qquad
+      g(x)=\tfrac12\|y-h(x)\|^2_{R^{-1}}+\tfrac12\|x-\mt\|^2_{\Pt^{-1}},
+    \]
+    where $\|z\|^2_A=z\T Az$. The IEKF solves it by \emph{Gauss--Newton}: at the current
+    iterate $m^{(i)}$, replace $h(x)$ by its tangent $h(m^{(i)})+H_i(x-m^{(i)})$, with
+    $H_i=\partial_xh(m^{(i)})$. The objective is then quadratic in $x$. It is exactly a
+    linear Kalman update with observation matrix $H_i$ and ``pseudo-observation''
+    $y-h(m^{(i)})+H_im^{(i)}$, so its minimiser is
+    \[
+      m^{(i+1)}=\mt+K_i\big(y-h(m^{(i)})-H_i(\mt-m^{(i)})\big),\qquad
+      K_i=\Pt H_i\T(H_i\Pt H_i\T+R)^{-1}.
+    \]
+    Start at $m^{(0)}=\mt$ and repeat. The covariance is taken from the last linearisation,
+    $P=\Pt-K_iS_iK_i\T$.
+\end{itemize}
+One IEKF iteration from $m^{(0)}=\mt$ \emph{is} the EKF update. The IEKF helps when $h$ is
+strongly nonlinear over the region where the posterior lies. The EKF linearises at the prior
+mean, which may be far from where the data put the state; the IEKF ends at the true
+posterior mode.
+
+\paragraph{Cost: no, it is not the same.} You are right that iterating costs more. Each
+iteration is a full Gauss--Newton step, not a cheap gradient step. It needs a new Jacobian
+$H_i$ and a new gain $K_i$, which means solving a linear system, so it costs $O(d^3)$ like
+one EKF update. $I$ iterations therefore cost $O(I\,d^3)$: the \emph{same order per
+iteration}, $I$ times overall. This is the paper's Table~1: EKF $O(d^3)$, I-EKF $O(Id^3)$,
+EKF-PrO $O(Id^3)$. The old slide's ``same cost as the KF'' referred to the plain EKF. The
+current slide says $O(I\,d^3)$.
+
+\paragraph{Why it matters for the talk.} EKF-PrO uses the same idea. Its outer
+difference-of-convex loop re-linearises $h$ at the current PrO mean $m^\star(P^{(t)})$
+(Algorithm~1, line~7), just as the IEKF re-linearises at $m^{(i)}$. For Lorenz96, $h(x)=x$
+is linear, so this re-linearisation does nothing. The ``iterated'' label then only refers to
+the DoC iterations over $P$.
+
+% ------------------------------------------------------------------
+\section{$M(P)$ and matrix-fractional functions (slide 15)}
+
+\paragraph{What $M(P)$ is.} In Proposition~3 the data enter $\Phi(P)$ through the term
+\[
+  v\T M(P)^{-1}v,\qquad M(P):=S(P)+H\Pt H\T=HPH\T+R+H\Pt H\T.
+\]
+$M(P)$ is \emph{affine} in $P$: a constant matrix $R+H\Pt H\T$ plus the linear map
+$P\mapsto HPH\T$. It is also positive definite for every $P\succeq0$, because
+$R\succ0$. (The slide now defines $M_k(P)$ explicitly.)
+
+\paragraph{Matrix-fractional function.} This is the name for
+\[
+  f(x,Y)=x\T Y^{-1}x,\qquad x\in\R^n,\ Y\in\Sym^n_{++},
+\]
+where $\Sym^n_{++}$ is the set of symmetric positive definite $n\times n$ matrices. It
+generalises the scalar ``fraction'' $x^2/y$, which is convex for $y>0$.
+
+\begin{fact}
+  $f$ is jointly convex in $(x,Y)$.
+\end{fact}
+\begin{proof}[Proof via Schur complements]
+  For $Y\succ0$, $t\ge x\T Y^{-1}x$ holds if and only if
+  $\begin{psmallmatrix}Y&x\\x\T&t\end{psmallmatrix}\succeq0$. The Schur complement of the
+  block $Y$ is $t-x\T Y^{-1}x$. So the epigraph $\{(x,Y,t):t\ge f(x,Y)\}$ is the set where
+  a matrix that depends \emph{linearly} on $(x,Y,t)$ is positive semidefinite. Such a set is
+  convex, being an intersection of the half-spaces
+  $\{z\T(\cdot)z\ge0\}$. A function with a convex epigraph is convex.
+\end{proof}
+In Proposition~3, $x=v$ is fixed and $Y=M(P)$ is affine in $P$. Composing a convex function
+with an affine map keeps it convex, so $P\mapsto v\T M(P)^{-1}v$ is convex.
+
+The other two convexity claims on that slide come from one fact: $\log\det$ is
+\emph{concave} on $\Sym_{++}$. Along any line $Z+tV$,
+$\log\det(Z+tV)=\log\det Z+\sum_i\log(1+t\lambda_i)$, where the $\lambda_i$ are the
+eigenvalues of $Z^{-1/2}VZ^{-1/2}$, and each term is concave in $t$. Hence $-\log|P|$ is
+convex. And $P\mapsto\log|S(P)|=\log\det(HPH\T+R)$ is concave, as a concave function of an
+affine map. That is what makes $\Phi$ ``convex minus convex''.
+
+% ------------------------------------------------------------------
+\section{Convex majorisers (slide 16)}
+
+A function $\phi(\cdot\,;P^{(t)})$ is a \textbf{majoriser} of $\Phi$ at the point $P^{(t)}$ if
+\[
+  \phi(P;P^{(t)})\ge\Phi(P)\ \text{for all }P,\qquad\text{and}\qquad
+  \phi(P^{(t)};P^{(t)})=\Phi(P^{(t)}).
+\]
+It lies everywhere above $\Phi$ and touches it at the current iterate. A \textbf{convex
+majoriser} is one that is also convex, so it can be minimised reliably even though $\Phi$
+cannot.
+
+\paragraph{Why minimising it helps (MM principle).} Let $P^{(t+1)}$ minimise
+$\phi(\cdot\,;P^{(t)})$. Then
+\[
+  \Phi(P^{(t+1)})\le\phi(P^{(t+1)};P^{(t)})\le\phi(P^{(t)};P^{(t)})=\Phi(P^{(t)}).
+\]
+The first inequality is ``above everywhere'', the second is ``$P^{(t+1)}$ minimises
+$\phi$'', and the equality is ``touches at $P^{(t)}$''. So $\Phi$ never increases. This is
+the \emph{majorise--minimise} (MM) principle. The EM algorithm is the best-known example.
+
+\paragraph{How the DoC structure gives one.} Write $\Phi=c-d$ with $c$ and $d$ both convex,
+where here $d(P)=-\log|S(P)|$. A convex function lies above its tangent plane:
+$d(P)\ge d(P^{(t)})+\langle\nabla d(P^{(t)}),P-P^{(t)}\rangle$. Hence
+\[
+  \Phi(P)=c(P)-d(P)\le c(P)-d(P^{(t)})-\langle\nabla d(P^{(t)}),P-P^{(t)}\rangle
+  =:\phi(P;P^{(t)}),
+\]
+which is convex (convex plus linear), with equality at $P=P^{(t)}$. For
+$d(P)=-\log\det(HPH\T+R)$ the gradient is $-H\T S(P^{(t)})^{-1}H$. That gives the linear
+term $\tr(S(P^{(t)})^{-1}HPH\T)$ on the slide. This scheme is called the
+\emph{convex--concave procedure}.
+
+\begin{center}
+\begin{tikzpicture}[x=1.4cm,y=2.2cm]
+  \draw[->,gray] (-2.8,-0.6)--(2.9,-0.6) node[right,black]{$P$};
+  \begin{scope}
+    \clip (-2.8,-0.6) rectangle (2.9,1.9);
+    \draw[very thick,black,domain=-2.7:2.7,samples=120]
+      plot (\x,{\x*\x-3*ln(cosh(\x))});
+    \draw[very thick,violet,dashed,domain=-0.1:2.8,samples=80]
+      plot (\x,{\x*\x-3*ln(cosh(2.2))-3*tanh(2.2)*(\x-2.2)});
+  \end{scope}
+  \fill (2.2,{2.2*2.2-3*ln(cosh(2.2))}) circle (1.6pt)
+    node[above left]{$P^{(t)}$};
+  \fill (1.464,{1.464*1.464-3*ln(cosh(1.464))}) circle (1.6pt);
+  \draw[dotted] (1.464,{1.464*1.464-3*ln(cosh(1.464))})--(1.464,-0.6)
+    node[below]{$P^{(t+1)}$};
+  \node[black] at (-2.6,1.3) {$\Phi$};
+  \node[violet,right] at (0.45,1.45) {$\phi(\cdot\,;P^{(t)})$};
+\end{tikzpicture}
+\end{center}
+\noindent\small In the 1-d picture, $\Phi(x)=x^2-3\log\cosh x$ is non-convex with two
+minima. The dashed parabola is the convex majoriser built at $P^{(t)}$. Its minimiser
+$P^{(t+1)}$ has a lower value of $\Phi$.\normalsize
+
+% ------------------------------------------------------------------
+\section{The Loewner order (slide 19)}
+
+For symmetric matrices $A,B$,
+\[
+  A\preceq B\iff B-A\ \text{is positive semidefinite}\iff z\T Az\le z\T Bz\ \text{for all }z.
+\]
+So \emph{yes}, it is built from p.s.d.-ness: $A\succeq0$ just says $A$ is p.s.d., and
+$A\preceq0$ says $A$ is negative semidefinite. What the notation adds is a way to
+\emph{compare} two matrices, as in ``$S(P)\succeq R$'' or ``$P_k\succeq P_k^{\mathrm{KF}}$''.
+The latter means the PrO filter is at least as uncertain in \emph{every} direction $z$:
+$\operatorname{Var}(z\T x)$ is at least as large.
+
+Things to know:
+\begin{itemize}
+  \item It is only a \emph{partial} order. $\mathrm{diag}(1,0)$ and $\mathrm{diag}(0,1)$ are
+    not comparable: neither difference is p.s.d.
+  \item It is preserved by congruence: $A\preceq B\Rightarrow C\T AC\preceq C\T BC$. Adding
+    the same matrix to both sides also preserves it.
+  \item It is reversed by inversion: $0\prec A\preceq B\Rightarrow B^{-1}\preceq A^{-1}$.
+    For example, $S(P)\succeq R$ gives $S(P)^{-1}\preceq R^{-1}$, which is used in
+    Proposition~4.
+  \item It is \emph{not} preserved by squaring: $A\preceq B$ does not imply
+    $A^2\preceq B^2$. Matrix inequalities need more care than scalar ones.
+\end{itemize}
+
+% ------------------------------------------------------------------
+\section{The inner product in Proposition 4 (slide 19, bullet 2)}
+
+$\Phi$ is a function of a matrix, so its gradient is also a matrix. The pairing between them
+is the \textbf{Frobenius (trace) inner product}
+\[
+  \langle A,B\rangle=\tr(A\T B)=\sum_{ij}A_{ij}B_{ij},
+\]
+which is $\tr(AB)$ for symmetric matrices. With this inner product, the first-order Taylor
+expansion reads
+\[
+  \Phi(P+\varepsilon\Delta)=\Phi(P)+\varepsilon\,\langle\nabla\Phi(P),\Delta\rangle+o(\varepsilon),
+\]
+so $\langle\nabla\Phi(P),\Delta\rangle$ is the \emph{directional derivative} of $\Phi$ in
+direction $\Delta$. It is negative exactly when moving $P$ slightly towards $P+\Delta$
+lowers the objective.
+
+\paragraph{Why part 2 of Proposition 4 gives $\le0$.} Let $G=\nabla\Phi(P^{\mathrm{KF}})\preceq0$
+and let $\Delta\succeq0$ be any inflation. Then
+\[
+  \tr(G\Delta)=\tr\big(\Delta^{1/2}G\Delta^{1/2}\big)\le0,
+\]
+because $\Delta^{1/2}G\Delta^{1/2}\preceq0$ by congruence, and a negative semidefinite
+matrix has non-positive trace. So inflating the Kalman covariance in \emph{any} p.s.d.\
+direction does not increase $\Phi$ to first order. ``Weak'' means the derivative can be
+exactly $0$, for example when $\Delta$ only inflates directions where $G$ vanishes. The
+statement is local: it describes the slope at $P^{\mathrm{KF}}$, not where the minimiser is
+(except in $d=1$, where $\Phi$ is convex).
+
+% ------------------------------------------------------------------
+\section{Open questions on the summary slide (slide 23)}
+
+\paragraph{Consistency.} An estimation method is \emph{consistent} if, as data accumulate,
+it recovers the truth: an estimator converges to the true value, or a posterior puts mass
+tending to 1 on every neighbourhood of it. For PrO, the static theory (McLatchie et al.\
+2025) shows something sharper. The PrO posterior concentrates on a point \emph{if and only
+if} the model is well specified, and otherwise stays spread out. The open question is whether
+anything like this holds for EKF-PrO. That is harder because (i) the state moves, so the
+``truth'' is a moving target; (ii) the method uses a Gaussian approximation with
+linearisation; and (iii) the covariance is only a local optimum of a non-convex problem.
+
+\paragraph{Efficiency.} An estimator is \emph{efficient} if it reaches the smallest possible
+error. Asymptotically, that means the smallest variance (the Cram\'er--Rao bound; Bayes
+posteriors attain it under a Bernstein--von Mises theorem). In filtering, the KF is the
+minimum mean-square-error filter when the linear--Gaussian model is correct. Efficiency asks
+about the \emph{price of robustness}: when the model is right, how much accuracy does
+EKF-PrO lose relative to the KF by being more conservative? On the well-specified toy
+problems it seems small, but there is no theory yet.
+
+\paragraph{Dimension dependence.} This asks how the accuracy and cost scale with the state
+dimension $d$, e.g.\ whether the covariance inflation degrades in high dimension.
+
+\paragraph{The second bullet: unobserved states.} This point is \emph{from our own carbon
+experiments, not from the paper}, so present it as your own observation. The PrO loss
+$-\log\int p(y\mid x)q(x)\,dx$ depends on $q$ only through the predictive distribution of $y$.
+If $y=Hx+\xi$ observes only some coordinates $x_o$, the loss sees only the marginal of $x_o$
+under $q$. Split $x=(x_o,x_u)$ into observed and unobserved parts. The chain rule for KL gives
+\[
+  \KL(q\,\|\,\tilde q)=\KL(q_o\,\|\,\tilde q_o)
+    +\mathbb{E}_{q_o}\big[\KL\big(q_{u\mid o}\,\|\,\tilde q_{u\mid o}\big)\big].
+\]
+The second term is not touched by the loss, so the optimiser sets it to zero: it chooses
+$q_{u\mid o}=\tilde q_{u\mid o}$. The update therefore \emph{keeps the prior's conditional
+law of the unobserved states given the observed ones}. Within the Gaussian family this holds
+exactly, i.e.\ $x_u\mid x_o$ keeps the regression $x_u\approx\tilde m_u+B(x_o-\tilde m_o)$,
+$B=\Pt_{uo}\Pt_{oo}^{-1}$. Two consequences:
+\begin{itemize}
+  \item Every correction to the unobserved states goes through the prior regression $B$. When
+    PrO moves or inflates the observed block a lot (as it does under misspecification), the
+    unobserved states are dragged along $B$, whether or not that is right.
+  \item Nothing in the objective checks the unobserved states against reality. In our carbon
+    model (only wood observed), PrO-EKF's soil estimate drifted badly and its soil intervals
+    were overconfident; its soil error was several times the EKF's.
+\end{itemize}
+In the paper's experiments every state is observed ($H=I$ for Lorenz96, positions for
+tracking), so this issue does not appear there. It is an open question for partially
+observed systems. Our separate explainer, \texttt{pro-mkf-explainer.pdf}, gives the full
+statement and proof (Proposition~1 there).
+
+% ------------------------------------------------------------------
+\section*{If asked: the proof of Proposition 4, part 1}
+
+The proof sketch slide was removed. If someone asks, note one caveat. The paper writes the
+PrO mean shift as $K(P_k)v$ with $K(P)=\Pt H\T(H\Pt H\T+R+HPH\T)^{-1}$: the Kalman gain with
+noise inflated from $R$ to $R+HP_kH\T$. It then argues by comparing $K(P)K(P)\T$ with the KF
+version in the Loewner order. That argument does not go through for an arbitrary $P$. In
+random 2-d tests, $\|K(P)v\|$ was over 500 times $\|K(0)v\|$. So the result must use the
+fact that $P_k$ is the PrO \emph{optimum}. At the actual optimum, the claim held in all 300
+random 2-d cases we tried (worst ratio 0.98). In short, the statement looks right, but the
+published proof has a gap.
+
+\end{document}
