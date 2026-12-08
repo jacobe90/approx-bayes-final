@@ -1,6 +1,6 @@
 """Figures for the carbon M1 + M2 runs (reads the .npz files written by run_carbon.py).
 
-    python plot_carbon.py figures/carbon/boom --regime-label boom
+    python plot_carbon.py figures/carbon/boom
 """
 import argparse
 from pathlib import Path
@@ -16,7 +16,7 @@ SHADE = "#d9d3cc"
 
 def load(path):
     z = np.load(path)
-    res = {k: z[k] for k in ("x", "y", "drought", "harvest", "seeds")}
+    res = {k: z[k] for k in ("x", "y", "boom", "harvest", "seeds")}
     for m in METHODS:
         res[m] = {k.split("__", 1)[1]: z[k] for k in z.files if k.startswith(m + "__")}
     return res
@@ -28,16 +28,16 @@ def shade(ax, regime):
         ax.axvspan(a - 0.5, b - 0.5, color=SHADE, lw=0, zorder=0)
 
 
-def showcase(res, out, regime_label):
-    """Pick a seed with a harvest in years 20-80 and at least 15 regime years."""
-    h, dr = res["harvest"], res["drought"]
-    ok = [i for i in range(len(h)) if h[i, 20:80].any() and dr[i].sum() >= 15]
+def showcase(res, out, regime_label="boom"):
+    """Pick a seed with a harvest in years 20-80 and at least 15 boom years."""
+    h, bm = res["harvest"], res["boom"]
+    ok = [i for i in range(len(h)) if h[i, 20:80].any() and bm[i].sum() >= 15]
     i = ok[0]
     t = np.arange(h.shape[1])
     fig, axes = plt.subplots(5, 1, figsize=(8, 9.5), sharex=True,
                              gridspec_kw=dict(height_ratios=[1.3, 1, 1, 1, 0.7]))
     for ax in axes:
-        shade(ax, dr[i])
+        shade(ax, bm[i])
         for th in np.flatnonzero(h[i]):
             ax.axvline(th, color="k", lw=0.8, ls=":")
     order = (1, 0, 2)  # wood (observed) first
@@ -67,13 +67,13 @@ def showcase(res, out, regime_label):
     plt.close(fig)
 
 
-def boxplots(results, out, regime_label):
+def boxplots(results, out, regime_label="boom"):
     metrics = [("logpred", None, "log predictive density of y (higher is better)"),
                ("sq_err", 1, "RMSE wood (observed)"),
                ("sq_err", 2, "RMSE soil (unobserved)")]
     fig, axes = plt.subplots(len(metrics), len(results), figsize=(11, 7.5), sharey="row")
     for j, (cell, res) in enumerate(results.items()):
-        wins = windows(res["harvest"], res["drought"])
+        wins = windows(res["harvest"], res["boom"])
         for r_, (key, pool, title) in enumerate(metrics):
             ax = axes[r_, j]
             data = []
@@ -96,7 +96,7 @@ def boxplots(results, out, regime_label):
             if j == 0:
                 ax.set_ylabel(title, fontsize=8)
             if r_ == 0:
-                ax.set_title(cell.replace("_", " ").replace("misspec", regime_label), fontsize=9)
+                ax.set_title(cell.replace("_", " "), fontsize=9)
             ax.spines[["top", "right"]].set_visible(False)
     fig.suptitle(f"Per-seed averages over all years, 100 seeds (misspecified regime = {regime_label})",
                  fontsize=10)
@@ -110,7 +110,7 @@ def win_rates(results):
     lines = ["| cell | window | PrO-EKF beats MKF (log pred.) | MKF beats PrO-EKF (soil RMSE) |",
              "|---|---|---|---|"]
     for cell, res in results.items():
-        wins = windows(res["harvest"], res["drought"])
+        wins = windows(res["harvest"], res["boom"])
         for w, mask in wins.items():
             n = mask.sum(1)
             ok = n > 0
@@ -125,13 +125,12 @@ def win_rates(results):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("folder")
-    ap.add_argument("--regime-label", default="drought")
+    ap.add_argument("folder", nargs="?", default="figures/carbon/boom")
     args = ap.parse_args()
     folder = Path(args.folder)
     results = {c: load(folder / f"{c}.npz") for c in CELLS}
-    showcase(results["D_both"], folder / "showcase_D.png", args.regime_label)
-    boxplots(results, folder / "boxplots.png", args.regime_label)
+    showcase(results["D_both"], folder / "showcase_D.png")
+    boxplots(results, folder / "boxplots.png")
     (folder / "win_rates.md").write_text(win_rates(results) + "\n")
     print(win_rates(results))
 

@@ -5,10 +5,10 @@
 | B_disturbance_only | all | 0.03 (n=100) | 0.98 |
 | B_disturbance_only | post_harvest | 0.01 (n=98) | 1.00 |
 | B_disturbance_only | quiet | 0.38 (n=100) | 0.98 |
-| C_misspec_only | all | 1.00 (n=100) | 1.00 |
-| C_misspec_only | drought | 1.00 (n=100) | 0.98 |
-| C_misspec_only | quiet | 1.00 (n=100) | 1.00 |
+| C_boom_only | all | 1.00 (n=100) | 1.00 |
+| C_boom_only | boom | 1.00 (n=100) | 0.98 |
+| C_boom_only | quiet | 1.00 (n=100) | 1.00 |
 | D_both | all | 0.45 (n=100) | 1.00 |
 | D_both | post_harvest | 0.01 (n=98) | 1.00 |
-| D_both | drought | 0.99 (n=100) | 1.00 |
+| D_both | boom | 0.99 (n=100) | 1.00 |
 | D_both | quiet | 0.93 (n=100) | 1.00 |

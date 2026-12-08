@@ -1,0 +1,696 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\usepackage{cleveref}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}[proposition]{Lemma}
+\newtheorem{corollary}[proposition]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\KL}{\mathrm{KL}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\Lbar}{\bar\ell}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\crefname{proposition}{Proposition}{Propositions}
+\crefname{lemma}{Lemma}{Lemmas}
+\crefname{corollary}{Corollary}{Corollaries}
+\crefname{definition}{Definition}{Definitions}
+
+\title{Combining PrO-KF with the Multinomial EnKF:\\ the mathematics behind milestones M3 and M4}
+\author{Explainer accompanying \texttt{pro-multinomial-plan.md} and \texttt{m1-m2-findings.md}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+This note gives the mathematics behind the two combined filters planned for milestones M3 and M4.
+Both start from the simplified Multinomial EnKF (MKF) used in the code. The analysis step
+(the update after each observation) is then made predictively oriented (PrO), as in Shen,
+Duran-Martin \& Oates (2026). \textbf{M3} (the hybrid PrO-MKF-B) keeps the MKF's mixture weights and
+replaces each component's Kalman update with a PrO-KF update. \textbf{M4} (PrO-MKF) minimises a single
+objective over labelled Gaussian mixtures. With the Bayes loss this objective gives the MKF exactly;
+with one component it gives the PrO-KF exactly. We also prove a result that explains finding~4 of
+M1--M2: PrO-EKF corrupts the unobserved soil pool. The main text states and interprets each result.
+All proofs are in the appendix.
+\end{abstract}
+
+\tableofcontents
+
+%==============================================================================
+\section{Set-up and definitions}\label{sec:defs}
+%==============================================================================
+
+\paragraph{Model at one time step.}
+Within one assimilation step we drop the time index. The state is $x\in\R^d$; in the carbon scenario
+$d=3$ with $x=(C_l, C_w, C_s)$. The observation is
+\[
+  y = Hx + \xi,\qquad \xi\sim\N(0,R),\qquad y\in\R^k .
+\]
+With wood-only observations, $k=1$, $H=(0,1,0)$ and $R=1$. The likelihood is
+$p(y\mid x)=\N(y;Hx,R)$. The \emph{forecast} (prior for this step) is written $\tilde q$; quantities
+with a tilde always refer to the forecast.
+
+\paragraph{Definitions.} Each definition below is used later. Ones you already know can be skipped.
+
+\begin{definition}[Gaussian and positive definite]
+$\N(x;m,P)$ is the Gaussian density with mean $m$ and covariance $P$. $P$ must be \emph{symmetric
+positive definite} (SPD): $P=P^\top$ and $z^\top P z>0$ for all $z\neq0$. Every SPD matrix has a
+\emph{Cholesky factor}, a lower-triangular $C$ with positive diagonal and $P=CC^\top$. Optimisers
+work with $C$ rather than $P$ because \emph{any} lower-triangular $C$ with positive diagonal gives a
+valid $P$, so the search is unconstrained.
+\end{definition}
+
+\begin{definition}[Kullback--Leibler divergence]
+For densities $q,\tilde q$, $\KL(q\,\|\,\tilde q)=\int q(x)\log\frac{q(x)}{\tilde q(x)}\,dx\ \ge 0$, with
+equality iff $q=\tilde q$. It measures how far $q$ has moved away from $\tilde q$; it is not
+symmetric. For Gaussians,
+\begin{equation}\label{eq:klgauss}
+\KL\big(\N(m,P)\,\|\,\N(\tilde m,\tilde P)\big)
+= \tfrac12\Big[\tr(\tilde P^{-1}P) + (m-\tilde m)^\top\tilde P^{-1}(m-\tilde m) - d + \log\tfrac{|\tilde P|}{|P|}\Big],
+\end{equation}
+where $|\cdot|$ is the determinant. For discrete distributions $w,\pi$ on $\{1,\dots,K\}$,
+\[
+  \KL(w\|\pi)=\textstyle\sum_c w_c\log(w_c/\pi_c).
+\]
+\end{definition}
+
+\begin{definition}[Predictive density of $y$ under $q$]
+If our belief about the state is $q$, the density we assign to the observation is
+\[
+  \ell(q) \;:=\; \int p(y\mid x)\,q(x)\,dx .
+\]
+For $q=\N(m,P)$ this is $\ell(q)=\N\big(y;\,Hm,\,S(P)\big)$ with $S(P):=HPH^\top+R$. Two versions
+matter: $\ell(\tilde q)$ is the \emph{forecast} (prior-predictive) density, which the MKF uses to
+weight components, and $\ell(q)$ for an \emph{updated} $q$, which the PrO loss uses. The log
+predictive density of M1--M2 is $\log\ell(\tilde q)$.
+\end{definition}
+
+\begin{definition}[Filtering update as an optimisation; Bayes and PrO losses]\label{def:losses}
+Following eq.~(4) of the PrO paper, the update step picks
+\[
+  q = \argmin_{q\in\mathcal Q}\; \mathcal L(q) + \KL(q\,\|\,\tilde q),
+\]
+where $\mathcal Q$ is the \emph{variational family} (the set of distributions we allow, e.g.\ all
+Gaussians) and $\mathcal L$ is a loss. The KL term keeps $q$ close to the forecast.
+\begin{itemize}[nosep]
+\item \emph{Bayes loss:} $\mathcal L^{\rm B}(q)=\E_q[-\log p(y\mid x)]$, the average negative
+  log-likelihood. Over all densities the minimiser is the Bayes posterior; for linear-Gaussian
+  models it is the Kalman update.
+\item \emph{PrO loss:} $\mathcal L^{\rm PrO}(q)=-\log\ell(q)$, the negative log of the predictive
+  density. The log and the integral are swapped relative to the Bayes loss. This rewards $q$ for
+  predicting $y$ well, so $q$ widens when $y$ is surprising.
+\end{itemize}
+\end{definition}
+
+\begin{definition}[Tempering]
+Multiplying a loss by $\lambda>0$, i.e.\ minimising $\lambda\mathcal L(q)+\KL(q\|\tilde q)$, is called
+\emph{tempering}. With the Bayes loss this is the same as raising the likelihood to the power
+$\lambda$. $\lambda>1$ trusts the data more than usual, $\lambda<1$ less, and $\lambda=0$ ignores the
+data ($q=\tilde q$).
+\end{definition}
+
+\begin{definition}[Probability simplex; Gaussian mixture; labelled mixture]
+$\Delta_K=\{w\in\R^K: w_c\ge 0,\ \sum_c w_c=1\}$ is the set of probability vectors. A
+\emph{Gaussian mixture} is $q(x)=\sum_{c=1}^K w_c\,\N(x;m_c,P_c)$ with $w\in\Delta_K$. A
+\emph{labelled mixture} keeps the component label $c$ as part of the random variable: it is a joint
+distribution $q(c,x)=w_c\,q_c(x)$. The ordinary mixture is its $x$-marginal. In the MKF the label
+means ``which disturbance branch'' ($c=0$ undisturbed, $c=1$ harvest), so it is natural to keep it.
+\end{definition}
+
+\begin{definition}[Convex, concave, difference of convex (DoC)]
+A function $f$ is \emph{convex} if $f(\theta a+(1-\theta)b)\le\theta f(a)+(1-\theta)f(b)$ for
+$\theta\in[0,1]$ (``bowl-shaped''): every local minimum is global. $f$ is \emph{concave} if $-f$ is
+convex. A \emph{concave} function lies \emph{below} each of its tangent planes. A DoC function is
+$g-h$ with $g,h$ convex. It can have several local minima, but replacing $-h$ by its tangent at the
+current point gives a convex \emph{upper bound}, which can be minimised exactly (see next).
+\end{definition}
+
+\begin{definition}[Majorise--minimise (MM)]
+To minimise $F$, build at the current point $\theta_t$ a \emph{surrogate} $U(\cdot;\theta_t)$ with
+$U(\theta;\theta_t)\ge F(\theta)$ for all $\theta$ and $U(\theta_t;\theta_t)=F(\theta_t)$, then set
+$\theta_{t+1}=\argmin U(\cdot;\theta_t)$. Then
+$F(\theta_{t+1})\le U(\theta_{t+1};\theta_t)\le U(\theta_t;\theta_t)=F(\theta_t)$, so $F$ never
+increases. The DoC algorithm of the PrO paper and the EM algorithm are both MM algorithms.
+\end{definition}
+
+\begin{definition}[Jensen's inequality and responsibilities]
+For positive numbers $a_c$ and any $r\in\Delta_K$ with $r_c>0$ where $a_c>0$:
+$-\log\sum_c a_c \le \sum_c r_c\big(-\log a_c + \log r_c\big)$, with equality iff
+$r_c=a_c/\sum_{c'}a_{c'}$. The $r_c$ are called \emph{responsibilities} (as in EM): $r_c$ is the
+share of the mixture's predictive density contributed by component $c$.
+\end{definition}
+
+\begin{definition}[Gaussian conditioning: regression coefficient and Schur complement]\label{def:cond}
+Split $x=(x_o,x_u)$ into observed and unobserved coordinates; in the carbon model $x_o=C_w$ and
+$x_u=(C_l,C_s)$. If $x\sim\N(m,P)$ with blocks $P_{oo},P_{ou},P_{uo},P_{uu}$, then
+\[
+  x_u\mid x_o \sim \N\big(m_u + B(x_o-m_o),\ \Sigma_{u|o}\big),\qquad
+  B=P_{uo}P_{oo}^{-1},\qquad \Sigma_{u|o}=P_{uu}-P_{uo}P_{oo}^{-1}P_{ou}.
+\]
+$B$ is the \emph{regression coefficient} of $x_u$ on $x_o$: how far the unobserved pools are expected
+to move per unit change in the observed one. $\Sigma_{u|o}$ (a \emph{Schur complement}) is the
+uncertainty that remains in $x_u$ once $x_o$ is known.
+\end{definition}
+
+\begin{definition}[Lagrange multiplier]
+To minimise $f(w)$ subject to $\sum_c w_c=1$, set the gradient of $f(w)+\nu(\sum_c w_c-1)$ to
+zero. The constant $\nu$ is the Lagrange multiplier. For a convex $f$ on $\Delta_K$ whose minimiser
+has all $w_c>0$, this condition characterises the minimiser.
+\end{definition}
+
+%==============================================================================
+\section{The two ingredients}\label{sec:ingredients}
+%==============================================================================
+
+\subsection{PrO-KF update (PrO paper, Section~2.2)}
+For the Gaussian family the PrO update minimises $-\log\ell(q)+\KL(q\|\tilde q)$ over $q=\N(m,P)$,
+from the forecast $\tilde q=\N(\tilde m,\tilde P)$. The paper shows:
+\begin{itemize}[nosep]
+\item for fixed $P$ the optimal mean is
+  $m^\star(P)=\tilde m+\tilde PH^\top\big(S(P)+H\tilde PH^\top\big)^{-1}v$, where
+  $v=y-H\tilde m$ is the \emph{innovation} (the surprise in $y$);
+\item the remaining problem in $P$ is a DoC programme. It is solved by repeatedly replacing
+  $\log|S(P)|$ by its tangent and minimising the resulting convex function with L-BFGS over the
+  Cholesky factor. This is \texttt{pro\_update} in \texttt{prokf/filters.py}.
+\end{itemize}
+Compared with the Kalman filter, the PrO mean moves less and the covariance is inflated when $y$ is
+surprising (PrO paper, Prop.~4).
+
+\subsection{Simplified Multinomial EnKF (\texttt{disturb-multi-enkf.tex}, \texttt{prokf/mkf.py})}
+With $K=2$ components, $c=0$ (undisturbed) and $c=1$ (harvest), and prior harvest probability $p$:
+\begin{enumerate}[nosep]
+\item Resample an ensemble from the previous analysis mixture. Run every member through the process
+  model. Add process noise to half of them and apply a random harvest to the other half.
+\item Fit a Gaussian to each half. This gives the \emph{forecast mixture}
+  $\tilde q=\sum_c\pi_c\,\N(\tilde m_c,\tilde P_c)$ with $\pi=(1-p,\,p)$. Note that the forecast
+  weights are always the prior probabilities $\pi$; the previous analysis weights enter only
+  through the resampling.
+\item \emph{Analysis:} each component gets a Kalman update, giving $\N(m_c,P_c)$, and the weights are
+  \begin{equation}\label{eq:mkfw}
+    w_c=\frac{\pi_c\,\ell(\tilde q_c)}{\sum_{c'}\pi_{c'}\,\ell(\tilde q_{c'})}.
+  \end{equation}
+\end{enumerate}
+Both M3 and M4 change only step 3. Steps 1--2 and the resampling stay as they are.
+
+%==============================================================================
+\section{Why PrO-EKF corrupts the unobserved pools}\label{sec:soil}
+%==============================================================================
+
+The following result explains finding~4 of M1--M2. It also explains why mixtures fix the problem
+after a harvest but not under the boom.
+
+\begin{proposition}[The update cannot change the conditional of unobserved given observed]\label{prop:cond}
+Suppose $p(y\mid x)$ depends on $x$ only through $x_o$, as with wood-only observations. Let
+$\mathcal L$ be either the Bayes or the PrO loss, and let $\mathcal Q$ be either all densities or
+all Gaussians. Then every minimiser $q$ of $\mathcal L(q)+\KL(q\|\tilde q)$ over $\mathcal Q$ has
+the same conditional as the forecast: $q(x_u\mid x_o)=\tilde q(x_u\mid x_o)$. The update can only
+change the marginal of $x_o$.
+\end{proposition}
+
+\begin{corollary}[Unobserved pools follow the forecast regression]\label{cor:regression}
+In the Gaussian case, write $\tilde B=\tilde P_{uo}\tilde P_{oo}^{-1}$ and
+$\tilde\Sigma_{u|o}$ for the forecast regression coefficient and conditional covariance
+(\cref{def:cond}). Then the updated $\N(m,P)$ satisfies
+\[
+  m_u-\tilde m_u=\tilde B\,(m_o-\tilde m_o),\qquad P_{uo}=\tilde B P_{oo},\qquad
+  P_{uu}=\tilde\Sigma_{u|o}+\tilde B P_{oo}\tilde B^\top .
+\]
+In particular, for a scalar observed and a scalar unobserved coordinate,
+\[
+  \operatorname{corr}(x_o,x_u)^2=\frac{\tilde B^2P_{oo}}{\tilde\Sigma_{u|o}+\tilde B^2P_{oo}},
+\]
+which tends to $1$ as $P_{oo}$ is inflated.
+\end{corollary}
+
+\paragraph{Interpretation.}
+Every unit by which an update moves wood moves soil by $\tilde B$ units, \emph{whatever the loss}.
+In the model without harvests, wood litter feeds soil, so $\tilde B>0$. After a harvest the true
+wood falls by about 12 while the true soil \emph{rises}.
+\begin{itemize}[nosep]
+\item The EKF barely moves wood, so it also barely moves soil.
+\item PrO-EKF inflates $P_{oo}$, tracks the wood data within a few years, and therefore pushes soil
+  down by roughly $\tilde B\times 12$. The inflation drives the wood--soil correlation towards $1$
+  (we measured $0.96$--$1.00$), which keeps $\tilde B$ large in later forecasts.
+\end{itemize}
+This was confirmed numerically: the PrO update reproduces the forecast $\tilde B$ and
+$\tilde\Sigma_{u|o}$ to machine precision.
+
+\paragraph{Consequence for the design.}
+A \emph{mixture} escapes this, because each component $c$ has \emph{its own} forecast regression
+$\tilde B_c$, and \cref{prop:cond} applies component by component. In the harvest component, for a
+fixed pre-harvest state $(l,w,s)$, wood becomes $fw$ and soil becomes $s+0.25(1-f)(l+w)$, where
+only $f$ is random. So $\operatorname{Cov}(\text{wood},\text{soil})=-0.25\,w(l+w)\operatorname{Var}(f)$
+and $\tilde B_1=-0.25(l+w)/w\approx-0.26$. The randomness in $f$ dominates the forecast
+covariance, so this carries over: in simulated MKF runs (10 seeds), $\tilde B_1$ has median $-0.25$
+and is negative in 90\% of steps, while $\tilde B_0$ has median $+0.37$. The harvest component
+therefore moves soil \emph{up} when wood comes in low. Under the boom
+misspecification, however, the undisturbed component keeps $\tilde B_0>0$, which is wrong for the
+boom. No choice of loss fixes that (\cref{prop:cond}). \Cref{sec:alpha} gives a variant that at
+least makes the resulting soil uncertainty honest.
+
+%==============================================================================
+\section{M3: the hybrid PrO-MKF-B}\label{sec:m3}
+%==============================================================================
+
+\begin{definition}[PrO-MKF-B analysis step]\label{def:hybrid}
+Given the forecast mixture $\{\pi_c,\tilde m_c,\tilde P_c\}$ and $y$:
+\begin{enumerate}[nosep]
+\item weights as in the MKF, from the \emph{forecast} predictive densities: $w_c\propto\pi_c\,\ell(\tilde q_c)$, eq.~\eqref{eq:mkfw};
+\item components: $\N(m_c,P_c)=\texttt{pro\_update}(\tilde q_c,y)$, the PrO-KF update of component $c$ on its own.
+\end{enumerate}
+\end{definition}
+
+\begin{proposition}[Properties of PrO-MKF-B]\label{prop:hybrid}
+\begin{enumerate}[label=(\alph*),nosep]
+\item Its weights are identical to the MKF's at every step, given the same forecast mixture.
+\item With $p=0$ (no harvest branch) it is an ensemble version of PrO-EKF: the forecast Gaussian is
+  fitted to the propagated ensemble rather than linearised, and the analysis is the PrO-KF update.
+\item Each component satisfies \cref{prop:cond,cor:regression} with its own $\tilde B_c$.
+\end{enumerate}
+\end{proposition}
+
+\begin{remark}[What to expect, and its limits]
+Because the weights are the MKF's, harvest detection is as fast as the MKF's. A PrO update inflates
+the undisturbed component's covariance after a boom-year surprise. The next ensemble is resampled
+from that wider component, so the following forecast is wider too. The undisturbed branch therefore
+stays competitive with the harvest branch, which should reduce boom-year false alarms. However,
+PrO-MKF-B does not minimise any single objective: the weights and the components optimise different
+criteria. It is the first, cheap milestone, and in M4 it serves as the comparison point for the
+full method.
+\end{remark}
+
+\subsection{Optional M3 ablation: scalar-inflation PrO (PrO-$\alpha$)}\label{sec:alpha}
+\Cref{prop:cond} relies on $\mathcal Q$ allowing $q$'s conditional to be set freely. If we
+\emph{restrict} the family to scaled forecasts, $P=\alpha\tilde P$ with $\alpha>0$, the conditional
+covariance is no longer pinned.
+
+\begin{proposition}[PrO-$\alpha$]\label{prop:alpha}
+Minimising the PrO objective over $\{\N(m,\alpha\tilde P):m\in\R^d,\alpha>0\}$ gives
+$m=m^\star(\alpha\tilde P)$, with $\alpha$ minimising the one-dimensional function
+\[
+  \phi(\alpha)=\tfrac12\Big[d\,\alpha-d\log\alpha+v^\top\big(S(\alpha\tilde P)+H\tilde PH^\top\big)^{-1}v
+  +\log\big|S(\alpha\tilde P)\big|\Big].
+\]
+The updated regression coefficient is still $\tilde B$, but the conditional covariance becomes
+$\alpha\,\tilde\Sigma_{u|o}$.
+\end{proposition}
+
+So PrO-$\alpha$ still moves soil in the forecast's direction, but when $\alpha>1$ it also becomes
+\emph{less sure} about soil. It targets the poor soil coverage (8--40\%) found in M1--M2, not the
+soil mean. It can replace \texttt{pro\_update} inside either M3 or M4.
+
+%==============================================================================
+\section{M4: the full PrO-MKF}\label{sec:m4}
+%==============================================================================
+
+\subsection{The objective}
+Use labelled Gaussian mixtures $q(c,x)=w_c\,\N(x;m_c,P_c)$ as the family, and the forecast
+$\tilde q(c,x)=\pi_c\,\N(x;\tilde m_c,\tilde P_c)$. Write $q_c=\N(m_c,P_c)$,
+$\ell_c=\ell(q_c)$ and $\Lbar=\sum_cw_c\ell_c$, the predictive density of the whole mixture.
+
+\begin{lemma}[KL of labelled mixtures]\label{lem:chain}
+$\KL\big(q(c,x)\,\|\,\tilde q(c,x)\big)=\KL(w\|\pi)+\sum_c w_c\,\KL(q_c\|\tilde q_c)$. This is
+at least the KL between the $x$-marginals: the label is information, and dropping it can only
+shrink the divergence.
+\end{lemma}
+
+\begin{definition}[PrO-MKF objective]\label{def:F}
+\begin{equation}\label{eq:F}
+F(w,\{q_c\})=\underbrace{-\log\sum_c w_c\,\ell(q_c)}_{\text{PrO loss of the mixture}}
+\;+\;\underbrace{\KL(w\|\pi)}_{\text{weights stay near prior}}
+\;+\;\underbrace{\sum_c w_c\,\KL(q_c\|\tilde q_c)}_{\text{components stay near forecast}} .
+\end{equation}
+Replacing the first term by the Bayes loss $\sum_c w_c\,\E_{q_c}[-\log p(y\mid x)]$ gives the
+\emph{Bayes version} $G$.
+\end{definition}
+
+\begin{proposition}[The objective contains both methods]\label{prop:unify}
+\begin{enumerate}[label=(\alph*),nosep]
+\item The minimiser of the Bayes version $G$ is exactly the simplified MKF analysis: each $q_c$ is
+  the Kalman update of $\tilde q_c$, and $w_c\propto\pi_c\,\ell(\tilde q_c)$ as in eq.~\eqref{eq:mkfw}.
+\item With $K=1$, $F$ is exactly the PrO-KF objective (8) of the PrO paper.
+\end{enumerate}
+\end{proposition}
+
+So PrO-MKF is obtained from the MKF by a single change, the loss, in the same way the PrO paper
+obtains the PrO-KF from the Kalman filter.
+
+\subsection{Component step: a tempered PrO-KF update}
+
+\begin{proposition}[MM bound, and what each component solves]\label{prop:mm}
+Fix $w$ (with all $w_c>0$) and current components $q^{\rm old}$. Let
+\[
+  r_c=\frac{w_c\,\ell(q_c^{\rm old})}{\sum_{c'}w_{c'}\ell(q_{c'}^{\rm old})},\qquad
+  \lambda_c=\frac{r_c}{w_c}=\frac{\ell(q^{\rm old}_c)}{\Lbar(q^{\rm old})}.
+\]
+Then $F(w,\cdot)$ is majorised by a surrogate that is tight at $q^{\rm old}$ and separates over
+components. Minimising it means solving, for each $c$ separately,
+\begin{equation}\label{eq:tempered}
+  q_c^{\rm new}=\argmin_{q_c\ \text{Gaussian}}\ -\lambda_c\log\ell(q_c)+\KL(q_c\|\tilde q_c),
+\end{equation}
+and this guarantees $F(w,q^{\rm new})\le F(w,q^{\rm old})$.
+\end{proposition}
+
+$\lambda_c$ compares how well component $c$ predicts $y$ with how well the whole mixture does. A
+component that predicts better than the mixture ($\lambda_c>1$) is pulled harder towards the data.
+A component that predicts badly ($\lambda_c\approx 0$) stays close to its forecast; it is losing its
+weight anyway, so it should not be distorted.
+
+\begin{proposition}[Tempered PrO-KF update]\label{prop:tempered}
+For $\lambda>0$ and $\tilde q=\N(\tilde m,\tilde P)$, problem~\eqref{eq:tempered} in $(m,P)$ is, up
+to a constant,
+\[
+J_\lambda(m,P)=\tfrac12\Big[\tr(\tilde P^{-1}P)+\|m-\tilde m\|^2_{\tilde P^{-1}}-\log|P|
+ +\lambda\log|S(P)|+\lambda\|y-Hm\|^2_{S(P)^{-1}}\Big],
+\]
+where $\|z\|^2_A=z^\top Az$. Moreover:
+\begin{enumerate}[label=(\alph*),nosep]
+\item for fixed $P$, $J_\lambda$ is minimised at
+  $m^\star_\lambda(P)=\tilde m+\tilde PH^\top\big(S(P)/\lambda+H\tilde PH^\top\big)^{-1}v$;
+\item the profile objective $\Phi_\lambda(P)=J_\lambda(m^\star_\lambda(P),P)$ equals
+  \[
+   \Phi_\lambda(P)=\tfrac12\Big[\underbrace{\tr(\tilde P^{-1}P)-\log|P|
+   +v^\top\big(S(P)/\lambda+H\tilde PH^\top\big)^{-1}v}_{\text{convex in }P}
+   \;+\;\underbrace{\lambda\log|S(P)|}_{\text{concave in }P}\Big],
+  \]
+  a DoC function. Its tangent majoriser at $P_t$,
+  $\lambda\log|S(P)|\le\lambda\log|S(P_t)|+\lambda\tr\big(S(P_t)^{-1}H(P-P_t)H^\top\big)$, is
+  therefore a convex surrogate;
+\item $\lambda=1$ recovers Props.~1--3 of the PrO paper, and $\lambda\to0$ gives
+  $(m,P)\to(\tilde m,\tilde P)$.
+\end{enumerate}
+\end{proposition}
+
+So the existing DoC + L-BFGS solver works unchanged once $\lambda$ is threaded through two places:
+the matrix inside the inverse becomes $S(P)/\lambda+H\tilde PH^\top$, and the linearised
+log-determinant term gets the factor $\lambda$.
+
+\subsection{Weight step}
+
+\begin{proposition}[Weight step]\label{prop:weights}
+Fix the components and write $\kappa_c=\KL(q_c\|\tilde q_c)\ge0$ and $\ell_c=\ell(q_c)$. Then
+$w\mapsto F(w,\{q_c\})$ is strictly convex on $\Delta_K$. Its unique minimiser has all $w_c>0$ and
+satisfies
+\begin{equation}\label{eq:wstat}
+w_c=\frac{\pi_c\exp\big(\ell_c/\Lbar-\kappa_c\big)}{\sum_{c'}\pi_{c'}\exp\big(\ell_{c'}/\Lbar-\kappa_{c'}\big)},
+\qquad \Lbar=\sum_c w_c\ell_c .
+\end{equation}
+For $K=2$, write $a=w_1$. Then $\frac{d}{da}F$ is strictly increasing in $a$, so the minimiser is
+found by bisection on $\frac{d}{da}F=0$, where
+$\frac{d}{da}F=-\frac{\ell_1-\ell_0}{\Lbar}+\log\frac{a}{\pi_1}-\log\frac{1-a}{\pi_0}+\kappa_1-\kappa_0$.
+\end{proposition}
+
+Compare with the Bayes weights $w_c\propto\pi_c\,\ell(\tilde q_c)$. In the Bayes weights the
+likelihood multiplies the prior, so it can be arbitrarily large. In eq.~\eqref{eq:wstat} it enters
+only through the ratio $\ell_c/\Lbar$, inside an exponential. That ratio is bounded:
+$\ell_c/\Lbar\le 1/w_c$, because $\Lbar\ge w_c\ell_c$. This has a sharp consequence:
+
+\begin{proposition}[One observation cannot make a rare branch win outright]\label{prop:cap}
+Let $K=2$ with prior harvest probability $\pi_1=\beta$. Suppose the undisturbed component is left at
+its forecast ($\kappa_0=0$); this is approximately what \cref{prop:mm} gives it when $\lambda_0\approx0$.
+Then the minimiser of the weight step satisfies $w_1\le\bar w(\beta)$, where $\bar w$ is the unique
+root in $(0,1)$ of
+\[
+  w=\frac{1}{1+\frac{1-\beta}{\beta}\,e^{-1/w}} .
+\]
+The bound is attained in the limit where only the harvest component explains $y$
+($\ell_1/\ell_0\to\infty$, $\kappa_1\to0$), whereas the Bayes weight tends to $1$ in that limit.
+\end{proposition}
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+prior $\beta$ & 0.01 & 0.03 & 0.10 & 0.30\\
+\midrule
+PrO cap $\bar w(\beta)$ & 0.276 & 0.350 & 0.476 & 0.661\\
+Bayes weight, likelihood ratio 100 & 0.50 & 0.76 & 0.92 & 0.98\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent (Values computed numerically. Minimising $F$ directly with likelihood ratio $10^8$ gives
+$0.350$ for $\beta=0.03$, the cap.)
+
+\paragraph{What this means for M4.}
+With the carbon prior $p=0.03$, PrO-MKF puts at most $35\%$ weight on the harvest branch in the
+harvest year, against about $100\%$ for the MKF. In the simplified MKF the next forecast resets the
+weights to $\pi$. About $35\%$ of the resampled members come from the harvested state, so the next
+\emph{undisturbed} component is fitted to a blend of harvested and unharvested states: it is wide,
+and centred in between. The next observation then pulls it to the harvested state. So the main
+hypothesis to test in M4 is a \textbf{trade-off}:
+\begin{itemize}[nosep]
+\item about one year slower to commit to a harvest;
+\item a blended (less structured) soil update in the year after a harvest;
+\item better calibrated predictions and fewer false alarms in ambiguous and boom years.
+\end{itemize}
+PrO-MKF-B (M3) is the comparison point: it has MKF-speed detection, so it isolates the effect of the
+PrO weights.
+
+\subsection{Algorithm and its guarantee}
+
+\begin{algorithm}[h]
+\caption{PrO-MKF analysis step (replaces step 3 of the simplified MKF)}\label{alg:promkf}
+\begin{algorithmic}[1]
+\Require forecast mixture $\{\pi_c,\tilde m_c,\tilde P_c\}_{c=0}^{1}$; observation $y$; number of rounds $n$
+\State $q_c\gets\tilde q_c$ for all $c$; \ $w\gets\pi$ \Comment{start at the forecast, as in PrO paper Alg.~1}
+\For{$i=1,\dots,n$}
+  \State $\ell_c\gets\N\big(y;Hm_c,S(P_c)\big)$; \ $\Lbar\gets\sum_cw_c\ell_c$; \ $\lambda_c\gets\ell_c/\Lbar$
+  \For{each $c$} \Comment{\cref{prop:mm,prop:tempered}}
+    \State $q_c\gets\textsc{TemperedPrO}(\tilde q_c,y,\lambda_c)$, warm-started at the current $q_c$ \Comment{DoC + L-BFGS}
+  \EndFor
+  \State $\kappa_c\gets\KL(q_c\|\tilde q_c)$ by eq.~\eqref{eq:klgauss}; \ $\ell_c\gets\N\big(y;Hm_c,S(P_c)\big)$
+  \State $w\gets$ minimiser of $F(\cdot,\{q_c\})$ by bisection \Comment{\cref{prop:weights}}
+\EndFor
+\State \Return $w$, $\{m_c,P_c\}$ \Comment{then resample the ensemble from $\sum_cw_c\N(m_c,P_c)$}
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[Monotone descent]\label{prop:descent}
+If each \textsc{TemperedPrO} call does not increase its own objective~\eqref{eq:tempered} relative to
+its warm start, then $F$ is non-increasing over the rounds of \cref{alg:promkf}. $F$ is bounded
+below, so the values $F$ converge.
+\end{proposition}
+
+$F$ is not jointly convex, so the limit is a stationary point, not necessarily the global minimum.
+As in the PrO paper we start at the forecast. Starting instead at the MKF analysis is a useful
+ablation.
+
+%==============================================================================
+\section{Implementation map and tests}\label{sec:impl}
+%==============================================================================
+
+\begin{center}
+\small
+\begin{tabular}{p{0.34\linewidth}p{0.58\linewidth}}
+\toprule
+Code change & Checked by\\
+\midrule
+\texttt{pro\_update(..., lam=1.0)} in \texttt{prokf/filters.py} & brute-force minimisation of $J_\lambda$ for $\lambda\neq1$ (\cref{prop:tempered}); $\lambda=1$ reproduces the existing test\\
+\texttt{run\_pro\_mkf\_b} in \texttt{prokf/mkf.py} (M3) & weights equal \texttt{run\_mkf}'s for a shared key (\cref{prop:hybrid}a)\\
+\texttt{pro\_mkf\_analysis} + \texttt{run\_pro\_mkf} (M4) & with the Bayes loss, minimising $G$ numerically gives the MKF analysis (\cref{prop:unify}a); $K=1$ equals \texttt{pro\_update} (\cref{prop:unify}b); the bisection result satisfies eq.~\eqref{eq:wstat} (\cref{prop:weights}); $F$ never increases across rounds (\cref{prop:descent}); the weight is at most $\bar w(\beta)$ when $\kappa_0=0$ (\cref{prop:cap})\\
+optional \texttt{pro\_alpha\_update} & updated $B$ equals $\tilde B$ and the conditional covariance equals $\alpha\tilde\Sigma_{u|o}$ (\cref{prop:alpha})\\
+any PrO update & the updated $B$ and $\Sigma_{u|o}$ equal the forecast's (\cref{prop:cond}); already verified numerically for \texttt{pro\_update}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Evaluation: the boom-only 2$\times$2 design of \texttt{run\_carbon.py}, with methods EKF,
+PrO-EKF, MKF, PrO-MKF-B and PrO-MKF, plus PrO-$\alpha$ variants if time allows. Additional metrics:
+harvest detection lag, and soil RMSE and coverage in the five years after a harvest.
+
+%==============================================================================
+\appendix
+\section{Proofs}\label{app:proofs}
+%==============================================================================
+
+Throughout, ``$\stackrel{c}{=}$'' means equal up to an additive constant that does not depend on the
+variables being optimised.
+
+\subsection*{A.1 \ KL chain rule (used repeatedly)}
+For joint densities $q(a,b)=q(a)q(b\mid a)$ and $\tilde q(a,b)=\tilde q(a)\tilde q(b\mid a)$,
+\begin{equation}\label{eq:chain}
+\KL\big(q(a,b)\|\tilde q(a,b)\big)=\KL\big(q(a)\|\tilde q(a)\big)+\E_{q(a)}\Big[\KL\big(q(b\mid a)\|\tilde q(b\mid a)\big)\Big],
+\end{equation}
+which follows by writing $\log\frac{q(a,b)}{\tilde q(a,b)}=\log\frac{q(a)}{\tilde q(a)}+\log\frac{q(b\mid a)}{\tilde q(b\mid a)}$ and integrating against $q(a,b)$.
+
+\subsection*{A.2 \ Proof of \cref{prop:cond}}
+Apply \eqref{eq:chain} with $a=x_o$, $b=x_u$:
+$\KL(q\|\tilde q)=\KL(q_o\|\tilde q_o)+\E_{q_o}[\KL(q(\cdot\mid x_o)\|\tilde q(\cdot\mid x_o))]$.
+Both losses depend on $q$ only through the marginal $q_o$ of $x_o$. For the Bayes loss,
+$\E_q[-\log p(y\mid x_o)]$ is an expectation of a function of $x_o$. For the PrO loss,
+$\ell(q)=\int p(y\mid x_o)q_o(x_o)\,dx_o$. Given any $q$, define $q'(x)=q_o(x_o)\,\tilde q(x_u\mid x_o)$.
+Then $\mathcal L(q')=\mathcal L(q)$, and $\KL(q'\|\tilde q)=\KL(q_o\|\tilde q_o)\le\KL(q\|\tilde q)$.
+The inequality is strict unless $q(\cdot\mid x_o)=\tilde q(\cdot\mid x_o)$ for $q_o$-almost every
+$x_o$. Hence every minimiser has the forecast's conditional.
+
+It remains to check that $q'\in\mathcal Q$ when $\mathcal Q$ is the set of Gaussians. If $q_o$ is
+Gaussian and $\tilde q(x_u\mid x_o)=\N(\tilde m_u+\tilde B(x_o-\tilde m_o),\tilde\Sigma_{u|o})$, then
+$x_u=\tilde m_u+\tilde B(x_o-\tilde m_o)+\varepsilon$ with independent Gaussian $\varepsilon$. This is
+an affine function of jointly Gaussian variables, so $q'$ is Gaussian. \qed
+
+\subsection*{A.3 \ Proof of \cref{cor:regression}}
+For $q=\N(m,P)$ the conditional is $\N(m_u+B(x_o-m_o),\Sigma_{u|o})$ with $B=P_{uo}P_{oo}^{-1}$
+(\cref{def:cond}). Equating it with the forecast's conditional for all $x_o$ gives:
+\begin{itemize}[nosep]
+\item equal slopes, $B=\tilde B$, i.e.\ $P_{uo}=\tilde BP_{oo}$;
+\item equal intercepts, $m_u-\tilde Bm_o=\tilde m_u-\tilde B\tilde m_o$, i.e.\ $m_u-\tilde m_u=\tilde B(m_o-\tilde m_o)$;
+\item equal conditional covariances, $P_{uu}-\tilde BP_{oo}\tilde B^\top=\tilde\Sigma_{u|o}$.
+\end{itemize}
+In the scalar case, $\operatorname{corr}^2=P_{uo}^2/(P_{oo}P_{uu})=\tilde B^2P_{oo}^2/\big(P_{oo}(\tilde\Sigma_{u|o}+\tilde B^2P_{oo})\big)$,
+which increases to $1$ as $P_{oo}\to\infty$. \qed
+
+\subsection*{A.4 \ Proof of \cref{prop:hybrid}}
+(a)~The weights in \cref{def:hybrid} are computed from the forecast components only, by the same
+formula~\eqref{eq:mkfw}. (b)~With $p=0$ we have $\pi=(1,0)$, so $w=(1,0)$. The only component is
+the Gaussian fitted to the propagated ensemble, updated by \texttt{pro\_update}. (c)~Each component
+update is a PrO-KF update of a single Gaussian, so \cref{prop:cond,cor:regression} apply to it with
+$\tilde q=\tilde q_c$. \qed
+
+\subsection*{A.5 \ Proof of \cref{prop:alpha}}
+With $P=\alpha\tilde P$: $\tr(\tilde P^{-1}P)=d\alpha$ and $\log|P|=d\log\alpha+\log|\tilde P|$.
+For fixed $P$ the mean problem is the same as in the PrO paper's Prop.~2, so $m=m^\star(\alpha\tilde P)$,
+and substituting gives the profile (paper Prop.~3 with $P=\alpha\tilde P$), which is $\phi(\alpha)$.
+The regression coefficient of $\alpha\tilde P$ is
+$(\alpha\tilde P_{uo})(\alpha\tilde P_{oo})^{-1}=\tilde B$. Its conditional covariance is
+$\alpha\tilde P_{uu}-\alpha\tilde P_{uo}\tilde P_{oo}^{-1}\tilde P_{ou}=\alpha\tilde\Sigma_{u|o}$. \qed
+
+\subsection*{A.6 \ Proof of \cref{lem:chain}}
+Apply \eqref{eq:chain} with $a=c$, a discrete variable with marginals $w$ and $\pi$, and $b=x$, with
+conditionals $q_c$ and $\tilde q_c$. The expectation over $c\sim w$ gives
+$\sum_cw_c\KL(q_c\|\tilde q_c)$. For the inequality, apply \eqref{eq:chain} the other way round,
+with $a=x$ and $b=c$: the joint KL equals the KL of the $x$-marginals plus a non-negative term. \qed
+
+\subsection*{A.7 \ Proof of \cref{prop:unify}}
+We use the \emph{Gibbs variational principle} (also called the Donsker--Varadhan formula). For a
+density $\tilde q$ and a function $g$ with $Z=\int\tilde q\,e^{-g}<\infty$,
+\begin{equation}\label{eq:gibbs}
+\min_q\ \E_q[g]+\KL(q\|\tilde q)=-\log Z,\quad\text{attained uniquely at }q^\star=\tilde q\,e^{-g}/Z.
+\end{equation}
+Proof: $\E_q[g]+\KL(q\|\tilde q)=\KL(q\|q^\star)-\log Z\ge-\log Z$.
+
+(a)~By \cref{lem:chain},
+$G=\sum_cw_c\big(\E_{q_c}[-\log p(y\mid x)]+\KL(q_c\|\tilde q_c)\big)+\KL(w\|\pi)$. For each $c$
+with $w_c>0$, the bracket is minimised by \eqref{eq:gibbs} with $g=-\log p(y\mid\cdot)$. The
+minimiser is $q_c^\star\propto\tilde q_c\,p(y\mid x)$, the Bayes posterior of component $c$, with
+minimum $-\log\int\tilde q_cp(y\mid x)\,dx=-\log\ell(\tilde q_c)$. For Gaussian $\tilde q_c$ and
+linear-Gaussian $p(y\mid x)$, $q_c^\star$ is Gaussian and equals the Kalman update, so restricting
+to Gaussians loses nothing. What remains is
+$\sum_cw_c(-\log\ell(\tilde q_c))+\KL(w\|\pi)$. This is \eqref{eq:gibbs} on the finite set
+$\{0,\dots,K-1\}$ with $g(c)=-\log\ell(\tilde q_c)$, so it is minimised by
+$w_c\propto\pi_c\ell(\tilde q_c)$, which is eq.~\eqref{eq:mkfw}.
+
+(b)~With $K=1$: $w=\pi=(1)$, $\KL(w\|\pi)=0$, and $F=-\log\ell(q)+\KL(q\|\tilde q)$, which is the
+PrO paper's objective~(8). \qed
+
+\subsection*{A.8 \ Proof of \cref{prop:mm}}
+Let $a_c=w_c\ell(q_c)$. By Jensen's inequality, for any $r\in\Delta_K$,
+$-\log\sum_ca_c\le\sum_cr_c\big(-\log w_c-\log\ell(q_c)+\log r_c\big)$, with equality when
+$r_c\propto a_c$. Choosing $r$ from $q^{\rm old}$ gives
+\[
+F(w,q)\le U(q):=\sum_cr_c\big(-\log\ell(q_c)\big)+\sum_cw_c\KL(q_c\|\tilde q_c)+\underbrace{\sum_cr_c\log\tfrac{r_c}{w_c}+\KL(w\|\pi)}_{\text{constant in }q},
+\]
+with equality at $q=q^{\rm old}$. $U$ is a sum of separate terms
+$r_c(-\log\ell(q_c))+w_c\KL(q_c\|\tilde q_c)$. Dividing by $w_c>0$ gives \eqref{eq:tempered} with
+$\lambda_c=r_c/w_c$. The MM argument then gives
+$F(w,q^{\rm new})\le U(q^{\rm new})\le U(q^{\rm old})=F(w,q^{\rm old})$. \qed
+
+\subsection*{A.9 \ Proof of \cref{prop:tempered}}
+\emph{The form of $J_\lambda$.} Since $\ell(q)=\N(y;Hm,S(P))$,
+$-\lambda\log\ell(q)\stackrel{c}{=}\frac\lambda2\big[\log|S(P)|+\|y-Hm\|^2_{S(P)^{-1}}\big]$. Adding
+\eqref{eq:klgauss} gives $J_\lambda$.
+
+(a)~For fixed $P$, $J_\lambda$ is a convex quadratic in $m$:
+$\|m-\tilde m\|^2_{\tilde P^{-1}}+\|y-Hm\|^2_{(S/\lambda)^{-1}}$. This is the Kalman-filter
+objective with observation covariance $S/\lambda$. Its minimiser is the Kalman mean with that
+covariance, $\tilde m+\tilde PH^\top(H\tilde PH^\top+S/\lambda)^{-1}v$.
+
+(b)~The minimum value of that quadratic is $v^\top(H\tilde PH^\top+S/\lambda)^{-1}v$, the standard
+completion-of-squares identity, which is the same as for the Kalman filter. This gives
+$\Phi_\lambda$. On convexity:
+\begin{itemize}[nosep]
+\item $P\mapsto\tr(\tilde P^{-1}P)$ is linear;
+\item $-\log|P|$ is convex on SPD matrices;
+\item $(v,M)\mapsto v^\top M^{-1}v$ is convex on $M\succ0$ (the matrix-fractional function; Boyd \&
+  Vandenberghe, \emph{Convex Optimization}, \S3.1.7), and $M=S(P)/\lambda+H\tilde PH^\top$ is affine
+  in $P$, so the composition is convex;
+\item $\log|\cdot|$ is concave on SPD matrices and $S(P)$ is affine, so $\lambda\log|S(P)|$ is
+  concave for $\lambda>0$.
+\end{itemize}
+A concave function lies below its tangent; the gradient of $\log|S|$ with respect to $P$ is
+$H^\top S^{-1}H$, which gives the stated majoriser.
+
+(c)~$\lambda=1$ gives the PrO paper's expressions (its eqs.~10--11 and Prop.~3). As $\lambda\to0$,
+the data terms vanish and $J_0=\KL(q\|\tilde q)$, which is minimised at $q=\tilde q$. \qed
+
+\subsection*{A.10 \ Proof of \cref{prop:weights}}
+\emph{Strict convexity.} $F$ as a function of $w$ is a sum of three terms:
+\begin{itemize}[nosep]
+\item $-\log\sum_cw_c\ell_c$, which is convex ($-\log$ of a positive linear function);
+\item $\sum_cw_c\log(w_c/\pi_c)$, which is strictly convex (its Hessian is $\diag(1/w_c)\succ0$);
+\item $\sum_cw_c\kappa_c$, which is linear.
+\end{itemize}
+So $F$ is strictly convex in $w$, and its minimiser over the convex set $\Delta_K$ is unique.
+
+\emph{All $w_c>0$.} The derivative of $w_c\log w_c$ tends to $-\infty$ as $w_c\to0$, while the other
+terms have bounded derivatives near the boundary (because $\Lbar\ge\min_c\ell_c>0$). So moving a
+little mass to a zero-weight component always decreases $F$.
+
+\emph{Stationarity.} At an interior minimiser, the Lagrange condition is
+$-\ell_c/\Lbar+\log(w_c/\pi_c)+1+\kappa_c+\nu=0$ for every $c$. Solving for $w_c$ and normalising
+gives \eqref{eq:wstat}.
+
+\emph{$K=2$.} Substitute $w=(1-a,a)$. The derivative is the displayed expression. Its derivative in
+$a$ is $\frac{(\ell_1-\ell_0)^2}{\Lbar^2}+\frac1a+\frac1{1-a}>0$, so it is strictly increasing,
+running from $-\infty$ as $a\to0$ to $+\infty$ as $a\to1$. Bisection therefore finds the unique
+root. \qed
+
+\subsection*{A.11 \ Proof of \cref{prop:cap}}
+By \eqref{eq:wstat} with $K=2$, $w_1=A_1/(A_1+A_0)$, where $A_1=\beta e^{\ell_1/\Lbar-\kappa_1}$ and
+$A_0=(1-\beta)e^{\ell_0/\Lbar-\kappa_0}$.
+\begin{itemize}[nosep]
+\item Since $\Lbar\ge w_1\ell_1$, we have $\ell_1/\Lbar\le1/w_1$. Together with $\kappa_1\ge0$ this
+  gives $A_1\le\beta e^{1/w_1}$.
+\item Since $\ell_0/\Lbar\ge0$ and $\kappa_0=0$, we have $A_0\ge1-\beta$.
+\end{itemize}
+$A_1/(A_1+A_0)$ is increasing in $A_1$ and decreasing in $A_0$, so
+$w_1\le\gamma(w_1)$ with $\gamma(w):=\beta e^{1/w}/(\beta e^{1/w}+1-\beta)=1/(1+\frac{1-\beta}{\beta}e^{-1/w})$.
+$\gamma$ is strictly decreasing in $w$. So $h(w)=w-\gamma(w)$ is strictly increasing, with
+$h(0^+)=-1$ and $h(1)=1-\gamma(1)>0$, and it has a unique root $\bar w\in(0,1)$. Finally,
+$w_1\le\gamma(w_1)$ means $h(w_1)\le0$, i.e.\ $w_1\le\bar w$.
+
+\emph{Attainment.} As $\ell_1/\ell_0\to\infty$ with $\kappa_1\to0$: $\ell_1/\Lbar\to1/w_1$ and
+$\ell_0/\Lbar\to0$, so both inequalities become equalities and $w_1\to\bar w$. The Bayes weight
+$\beta\ell_1/(\beta\ell_1+(1-\beta)\ell_0)$ tends to $1$. \qed
+
+\subsection*{A.12 \ Proof of \cref{prop:descent}}
+A round consists of two steps.
+\begin{itemize}[nosep]
+\item \emph{Component step.} By \cref{prop:mm}, $F(w,\cdot)\le U$ with equality at the warm start.
+  $U$ separates into the problems~\eqref{eq:tempered}, and by assumption none of them increases.
+  So $F$ does not increase.
+\item \emph{Weight step.} It minimises $F(\cdot,\{q_c\})$ exactly (\cref{prop:weights}), so $F$
+  does not increase.
+\end{itemize}
+\emph{Boundedness.} $S(P_c)\succeq R$, so $\ell_c\le(2\pi)^{-k/2}|R|^{-1/2}$, and therefore
+$-\log\Lbar\ge\frac k2\log2\pi+\frac12\log|R|$. Both KL terms are non-negative. A non-increasing
+sequence that is bounded below converges. \qed
+
+\end{document}

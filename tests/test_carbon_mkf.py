@@ -58,10 +58,10 @@ def test_scenario_switches():
     prm = CarbonParams()
     xs = steady_state(prm)
     key = jax.random.PRNGKey(3)
-    off = simulate(key, prm, Scenario(harvests=False, droughts=False, n_years=2000), xs)
-    assert not off["harvest"].any() and not off["drought"].any()
+    off = simulate(key, prm, Scenario(harvests=False, booms=False, n_years=2000), xs)
+    assert not off["harvest"].any() and not off["boom"].any()
     on = simulate(key, prm, Scenario(n_years=20_000), xs)
-    # stationary drought fraction = (1 - 0.95) / ((1 - 0.95) + (1 - 0.8)) = 0.2
-    assert abs(float(on["drought"].mean()) - 0.2) < 0.02
+    # stationary boom fraction = (1 - 0.95) / ((1 - 0.95) + (1 - 0.8)) = 0.2
+    assert abs(float(on["boom"].mean()) - 0.2) < 0.02
     assert abs(float(on["harvest"].mean()) - 0.03) < 0.005
     assert np.all(np.asarray(on["x"]) > 0)

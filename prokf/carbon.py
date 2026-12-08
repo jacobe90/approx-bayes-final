@@ -1,4 +1,4 @@
-"""Toy three-pool annual carbon model with harvests and drought regimes.
+"""Toy three-pool annual carbon model with harvests and boom regimes.
 
 Scenario of claude-context/pro-multinomial-plan.md, section 1.
 
@@ -10,8 +10,10 @@ State x = (C_l, C_w, C_s) [kg C m^-2], one step = one year:
 plus process noise N(0, Q).
 
 Truth adds two things:
-  * a drought regime (Markov chain) in which N -> drought_npp * N and
-    tau_w -> drought_tau_w * tau_w; no filter models this (misspecification);
+  * a boom regime (Markov chain) in which N -> boom_npp * N and
+    tau_w -> boom_tau_w * tau_w, so wood grows faster than the filters expect;
+    no filter models this (misspecification). See claude-context/m1-m2-findings.md
+    for why a boom replaced the originally planned drought;
   * harvests with probability p per year, retaining a fraction f ~ Beta of leaf and
     wood and moving `to_soil` of the removed carbon to soil (the MKF models this).
 Only wood is observed: y = C_w + N(0, obs_sd^2).
@@ -38,15 +40,15 @@ class CarbonParams:
 @dataclass(frozen=True)
 class Scenario:
     harvests: bool = True     # harvests in the truth
-    droughts: bool = True     # drought regimes in the truth
+    booms: bool = True        # boom regimes in the truth
     p_harvest: float = 0.03   # true harvest probability (also the filters' prior)
     f_a: float = 0.3          # retained fraction f ~ Beta(f_a, f_b): mean 0.1, sd 0.15
     f_b: float = 2.7
     to_soil: float = 0.25
     p_stay_normal: float = 0.95
-    p_stay_drought: float = 0.8
-    drought_npp: float = 0.4
-    drought_tau_w: float = 0.5
+    p_stay_boom: float = 0.8
+    boom_npp: float = 2.0     # NPP multiplier in boom years
+    boom_tau_w: float = 2.0   # wood residence-time multiplier in boom years
     n_years: int = 100
 
 
@@ -82,7 +84,7 @@ H = jnp.array([[0.0, 1.0, 0.0]])  # wood only
 
 
 def simulate(key, prm: CarbonParams, sc: Scenario, x0):
-    """Returns dict of truth x (T,3), y (T,1), drought (T,), harvest (T,), f (T,)."""
+    """Returns dict of truth x (T,3), y (T,1), boom (T,), harvest (T,), f (T,)."""
     T = sc.n_years
     k_reg, k_h, k_f, k_q, k_y = jax.random.split(key, 5)
     u_reg = jax.random.uniform(k_reg, (T,))
@@ -91,17 +93,17 @@ def simulate(key, prm: CarbonParams, sc: Scenario, x0):
     eps = jax.random.normal(k_q, (T, 3)) * jnp.array(prm.q_sd)
 
     def step(carry, inp):
-        x, dr = carry
+        x, bm = carry
         u, h, fi, e = inp
-        stay = jnp.where(dr, sc.p_stay_drought, sc.p_stay_normal)
-        dr = jnp.where(u < stay, dr, ~dr) & sc.droughts
+        stay = jnp.where(bm, sc.p_stay_boom, sc.p_stay_normal)
+        bm = jnp.where(u < stay, bm, ~bm) & sc.booms
         x = step_mean(x, prm,
-                      jnp.where(dr, sc.drought_npp, 1.0),
-                      jnp.where(dr, sc.drought_tau_w, 1.0)) + e
+                      jnp.where(bm, sc.boom_npp, 1.0),
+                      jnp.where(bm, sc.boom_tau_w, 1.0)) + e
         x = jnp.where(h, harvest(x, fi, sc), x)
         x = jnp.maximum(x, prm.floor)
-        return (x, dr), (x, dr)
+        return (x, bm), (x, bm)
 
-    _, (xs, drought) = jax.lax.scan(step, (x0, jnp.bool_(False)), (u_reg, is_h, f, eps))
+    _, (xs, boom) = jax.lax.scan(step, (x0, jnp.bool_(False)), (u_reg, is_h, f, eps))
     y = xs @ H.T + prm.obs_sd * jax.random.normal(k_y, (T, 1))
-    return dict(x=xs, y=y, drought=drought, harvest=is_h, f=f)
+    return dict(x=xs, y=y, boom=boom, harvest=is_h, f=f)
