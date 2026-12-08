@@ -1,0 +1,74 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{xcolor}
+\usepackage[english]{babel}
+\usepackage[]{amsthm} %lets us use \begin{proof}
+\usepackage[]{amssymb} %gives us the character \varnothing
+\usepackage[]{amsmath}
+\usepackage[]{graphicx}
+\usepackage{enumitem} % This package allows customization of lists
+\usepackage{mathrsfs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\usepackage{mathtools}
+\usepackage{cleveref}
+
+\newcommand{\R}[0]{\mathbb{R}}
+\newcommand{\Q}[0]{\mathbb{Q}}
+\newcommand{\N}[0]{\mathbb{N}}
+\newcommand{\C}[0]{\mathbb{C}}
+\newcommand{\Z}[0]{\mathbb{Z}}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\mathrm{Var}}
+\newcommand{\Gam}{\mathrm{Gamma}}
+\newcommand{\Norm}{\mathcal N}
+
+\newcommand{\assume}[1]{\textcolor{red}{\underline{#1}}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false,
+  language=R,
+}
+
+\title{Disturbance DA}
+
+\author{Jacob Epstein}
+\date\today
+
+\begin{document}
+\maketitle
+
+\section{Technical Abstract}
+As opposed to the standard Ensemble Kalman filter, the Multinomial Ensemble Kalman filter uses a mixture of gaussians for the forecast step, causing the resulting analysis posterior to also be a mixture of gaussians. This allows for increased flexibility of the analysis posterior, allowing the analysis posterior to capture large discrete jumps in the data, commonly observed when there is environmental disturbance.
+
+\section{Technical Advances}
+The main technical advance is the use of a mixture of gaussians in place of a single gaussian for the forecast and analysis steps of the Ensemble Kalman filter. 
+
+\section{Technical Details}
+Let $\{x_t^{j}\}_{j=1}^J$ be the ensemble at timestep $t$. First, we perform the forecast step which involves running the disturbance model. After applying the forecast to the ensemble, we assume that the ensemble can be modeled as a mixture of $K$ gaussians, corresponding to $K-1$ classes of disturbance and undisturbed. Specifically, assume that $x_t \sim \sum_{k=1}^D \pi_k \Norm(m_{k,t}, C_{k,t})$. Let $y_t$ be the observation at time $t$, and assume that $y_t \mid x_t \sim \Norm(Hx_t, R)$, with $H$ the observation operator and $R$ the observation error.
+
+Then, we compute the analysis posterior $Q(x \mid y_t = y)$ to be
+\begin{align*}
+    Q(x \mid y_t = y) = \sum_{k=1}^K w_k \Norm(x; \hat{\mu}_k, \hat{\Sigma}_k)
+\end{align*}
+where
+\begin{align*}
+    S_k = H \tilde{\Sigma}_k H^\top + R \qquad K_k = \tilde{\Sigma}_k H^\top S_k^{-1} \qquad \hat{\mu}_k = \tilde{\mu}_k + K_k(y - H\tilde{\mu}_k) \\
+    \hat{\Sigma}_k = (I - K_kH)\tilde{\Sigma}_k \qquad \ell_k = \Norm(y; H\tilde{\mu}_k, S_k) \qquad w_k = \frac{\ell_k \pi_k}{\sum_{i=1}^K \pi_i \ell_i}
+\end{align*}
+
+Finally, we resample an ensemble from $Q$ to produce the ensemble at time $t+1$, e.g. $\{x^{j}_{t+1}\}_{j=1}^J$ is such that $x^{j}_{t+1} \sim Q$ for $1 \leq j \leq J$.
+
+\section{Model forecast}
+Let $\{x_{t-1}^j\}_{j=1}^J$ be the ensemble at timestep $t-1$. After pushing each ensemble member through the ecological process model, we select half of the ensemble members to be pushed through the disturbance model and half to be considered undisturbed, and left untouched. To the undisturbed ensemble members, we add process error $\Norm(0, Q)$. To the disturbed ensemble members, we apply the disturbance model. This results in the forecast ensemble $\{x_{t-1,f}^j\}_{j=1}^J$, from which we estimate the sample mean and covariance $m_{k,t}$ for $k = 1,\ldots,D$ for each disturbance class $k$.
+
+\end{document}
